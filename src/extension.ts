@@ -1,0 +1,190 @@
+import * as v from 'vscode'
+import { parseDocument, active, type Block } from './markdown'
+import { render, columns, type Options } from './render'
+
+const { window: win, workspace: ws } = v
+interface Model {
+  version: number
+  lines: string[]
+  blocks: Block[]
+}
+interface Layer {
+  images: v.DecorationOptions[]
+  ranges: v.Range[]
+}
+const models = new WeakMap<v.TextDocument, Model>()
+const rendered = new WeakMap<Block, { key: string; layer: Layer }>()
+const displayed = new WeakMap<v.TextEditor, Layer[]>()
+const timers = new Map<v.TextDocument, NodeJS.Timeout>()
+
+function options(doc: v.TextDocument): Options {
+  const cfg = ws.getConfiguration('mdInplace', doc)
+  const editor = ws.getConfiguration('editor', doc)
+  const size = editor.get<number>('fontSize', 14)
+  const lh = editor.get<number>('lineHeight', 0)
+  const factor = lh > 0 ? lh : process.platform === 'darwin' ? 1.5 : 1.35
+  const height = Math.max(8, Math.round(lh >= 8 ? lh : size * factor))
+  const dark = [v.ColorThemeKind.Dark, v.ColorThemeKind.HighContrast].includes(win.activeColorTheme.kind)
+  return {
+    size,
+    height,
+    dark,
+    tables: cfg.get('tables', true),
+    math: cfg.get('math', true),
+    rules: cfg.get('rules', true),
+    headings: cfg.get('headings', true),
+  }
+}
+
+function modelFor(doc: v.TextDocument) {
+  const cached = models.get(doc)
+  if (cached?.version === doc.version) return cached
+  const text = doc.getText()
+  const model = { version: doc.version, lines: text.split(/\r\n?|\n/), blocks: parseDocument(text) }
+  models.set(doc, model)
+  return model
+}
+
+function layerFor(block: Block, lines: string[], o: Options, key: string): Layer {
+  const prior = rendered.get(block)
+  if (prior?.key === key) return prior.layer
+  const tiles = render(block, lines, o)
+  const ranges: v.Range[] = [],
+    images: v.DecorationOptions[] = []
+  for (const t of tiles) {
+    const range = new v.Range(t.line, t.from, t.line, t.to)
+    if (!range.isEmpty) ranges.push(range)
+    const contentIconPath = v.Uri.parse(
+      'data:image/svg+xml;base64,' + Buffer.from(t.svg).toString('base64'),
+    )
+    // The source is transparent but retains its layout. Align an attachment
+    // with its original row so Monaco still receives the real mouse clicks.
+    const cells = columns(lines[t.line].slice(t.from, t.to))
+    const margin = t.inline ? '-' + cells + 'ch' : 'max(-' + t.width + 'px, -' + cells + 'ch)'
+    images.push({
+      range: new v.Range(range.start, range.start),
+      renderOptions: {
+        before: {
+          contentIconPath,
+          // SVG supplies its intrinsic dimensions. Explicit width/height
+          // would create an inline-block and move the line's text baseline.
+          width: t.inline ? undefined : t.width + 'px',
+          height: t.inline ? undefined : o.height + 'px',
+          margin: '0 ' + margin + ' 0 0',
+        },
+      },
+    })
+  }
+  const layer = { ranges, images }
+  rendered.set(block, { key, layer })
+  return layer
+}
+function eligible(doc: v.TextDocument) {
+  return doc.languageId === 'markdown' && ['file', 'vscode-remote', 'untitled'].includes(doc.uri.scheme)
+}
+
+export function activate(context: v.ExtensionContext) {
+  const hide = win.createTextEditorDecorationType({
+    opacity: '0',
+    rangeBehavior: v.DecorationRangeBehavior.ClosedClosed,
+  })
+  const draw = win.createTextEditorDecorationType({
+    rangeBehavior: v.DecorationRangeBehavior.ClosedClosed,
+  })
+  const apply = (ed: v.TextEditor, layers: Layer[]) => {
+    const previous = displayed.get(ed)
+    if (!previous && !layers.length) return
+    if (previous?.length === layers.length && layers.every((l, i) => previous[i] === l)) return
+    ed.setDecorations(
+      hide,
+      layers.flatMap((l) => l.ranges),
+    )
+    ed.setDecorations(
+      draw,
+      layers.flatMap((l) => l.images),
+    )
+    displayed.set(ed, layers)
+  }
+  function update(ed: v.TextEditor) {
+    const doc = ed.document
+    if (!eligible(doc) || doc.isClosed || !ws.getConfiguration('mdInplace', doc).get('enabled', true)) {
+      apply(ed, [])
+      return
+    }
+    if (timers.has(doc)) return
+    try {
+      const model = modelFor(doc)
+      const cfg = options(doc)
+      const key = JSON.stringify(cfg)
+      const layers: Layer[] = []
+      for (const block of model.blocks) {
+        if (active(block, ed.selections)) continue
+        if (
+          !ed.visibleRanges.some(
+            (r) => r.start.line <= block.last + 30 && r.end.line >= block.first - 30,
+          )
+        )
+          continue
+        const layer = layerFor(block, model.lines, cfg, key)
+        if (layer.images.length) layers.push(layer)
+      }
+      apply(ed, layers)
+    } catch (error) {
+      apply(ed, [])
+      console.warn('Markdown In Place: render failed', error)
+    }
+  }
+  const refresh = () => win.visibleTextEditors.forEach(update)
+  function clearTimer(doc: v.TextDocument) {
+    clearTimeout(timers.get(doc))
+    timers.delete(doc)
+  }
+  context.subscriptions.push(
+    hide,
+    draw,
+    v.commands.registerCommand('mdInplace.toggle', async () => {
+      const config = ws.getConfiguration('mdInplace', win.activeTextEditor?.document)
+      const level = config.inspect<boolean>('enabled')
+      const target =
+        level?.workspaceFolderValue !== undefined
+          ? v.ConfigurationTarget.WorkspaceFolder
+          : level?.workspaceValue !== undefined
+            ? v.ConfigurationTarget.Workspace
+            : v.ConfigurationTarget.Global
+      await config.update('enabled', !config.get('enabled', true), target)
+    }),
+    win.onDidChangeTextEditorSelection((e) => update(e.textEditor)),
+    win.onDidChangeVisibleTextEditors(refresh),
+    win.onDidChangeTextEditorVisibleRanges((e) => update(e.textEditor)),
+    win.onDidChangeActiveColorTheme(refresh),
+    ws.onDidChangeConfiguration((e) => {
+      if (
+        ['mdInplace', 'editor.fontSize', 'editor.lineHeight', 'editor.fontFamily'].some((k) =>
+          e.affectsConfiguration(k),
+        )
+      )
+        refresh()
+    }),
+    ws.onDidChangeTextDocument(({ document: doc, contentChanges }) => {
+      if (!eligible(doc) || !contentChanges.length) return
+      clearTimer(doc)
+      timers.set(
+        doc,
+        setTimeout(() => {
+          timers.delete(doc)
+          for (const ed of win.visibleTextEditors) if (ed.document === doc) update(ed)
+        }, 70),
+      )
+    }),
+    ws.onDidCloseTextDocument((doc) => {
+      clearTimer(doc)
+      models.delete(doc)
+    }),
+    {
+      dispose() {
+        for (const doc of timers.keys()) clearTimer(doc)
+      },
+    },
+  )
+  refresh()
+}

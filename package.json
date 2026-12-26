@@ -1,0 +1,96 @@
+{
+  "name": "md-inplace",
+  "displayName": "Markdown In Place",
+  "version": "0.1.0",
+  "publisher": "local",
+  "description": "在 VS Code 原生文本编辑器中就地显示 Markdown 表格、公式和分隔线。光标或选区进入后编辑源码。",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Tlyer233/md-inplace.git"
+  },
+  "engines": {
+    "vscode": "^1.109.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onLanguage:markdown"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "mdInplace.toggle",
+        "title": "Markdown In Place: 切换原位渲染",
+        "icon": "$(markdown)"
+      }
+    ],
+    "configuration": {
+      "title": "Markdown In Place",
+      "properties": {
+        "mdInplace.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "在原生 Markdown 文本编辑器内自动渲染。"
+        },
+        "mdInplace.tables": {
+          "type": "boolean",
+          "default": true,
+          "description": "预览表格，编辑时显示整个表格的源码。"
+        },
+        "mdInplace.math": {
+          "type": "boolean",
+          "default": true,
+          "description": "用本地 MathJax 显示行内和块级公式。"
+        },
+        "mdInplace.rules": {
+          "type": "boolean",
+          "default": true,
+          "description": "显示 Markdown 分隔线。"
+        },
+        "mdInplace.headings": {
+          "type": "boolean",
+          "default": true,
+          "description": "原位显示标题。"
+        }
+      }
+    },
+    "menus": {
+      "editor/title": [
+        {
+          "command": "mdInplace.toggle",
+          "when": "editorLangId == markdown && !isInDiffEditor",
+          "group": "5_markdown@80"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "node build.mjs",
+    "test": "npm run check && npm run build && node --test tests/*.test.cjs",
+    "package": "npm test && vsce package --no-dependencies --out md-inplace.vsix"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "14.2.0",
+    "@types/node": "22.20.8",
+    "@types/vscode": "1.109.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "markdown-it": "15.0.3",
+    "mathjax-full": "3.2.2",
+    "typescript": "5.9.3"
+  },
+  "private": true
+}

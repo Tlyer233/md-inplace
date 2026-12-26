@@ -1,0 +1,7 @@
+**
+!dist/extension.js
+!dist/ThirdPartyNotices.txt
+!package.json
+!README.md
+!LICENSE
+!docs/*.png
