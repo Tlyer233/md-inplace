@@ -1,6 +1,6 @@
 import * as v from 'vscode'
-import { parseDocument, active, type Block } from './markdown'
-import { render, attachmentSize, tallCellScope, type Options } from './render'
+import { parseDocument, active, inlineScope, type Block } from './markdown'
+import { render, attachmentSize, tallCellScope, displayScope, type Options } from './render'
 
 const { window: win, workspace: ws } = v
 interface Model {
@@ -35,10 +35,10 @@ function options(doc: v.TextDocument): Options {
   const colors = editor.get<{
     textMateRules?: { scope: string; settings?: { lineHeight?: number } }[]
   }>('tokenColorCustomizations')
-  const tallCells =
+  const hasHeight = (scope: string, multiplier: number) =>
     Array.isArray(colors?.textMateRules) &&
     colors.textMateRules.some(
-      (rule) => rule?.scope === tallCellScope && rule.settings?.lineHeight === 2,
+      (rule) => rule?.scope === scope && rule.settings?.lineHeight === multiplier,
     )
   return {
     size,
@@ -49,7 +49,9 @@ function options(doc: v.TextDocument): Options {
     rules: cfg.get('rules', true),
     headings: cfg.get('headings', true),
     code: cfg.get('code', true),
-    tallCells,
+    tallCells: hasHeight(tallCellScope, 2),
+    tallDisplay: hasHeight(displayScope, 3),
+    tallInline: hasHeight(inlineScope, 2),
   }
 }
 

@@ -1,4 +1,9 @@
 import MarkdownIt from 'markdown-it'
+import displayGrammar from '../syntaxes/display.tmLanguage.json'
+export const inlineScope = 'markup.math.inline.md-inplace-tall'
+const inlineRows = displayGrammar.patterns
+  .filter((p) => p.name === inlineScope)
+  .map((p) => new RegExp(p.match))
 type Token = ReturnType<typeof md.parse>[number]
 export interface Span {
   first: number
@@ -19,6 +24,7 @@ export type Block = Span &
   (
     | { kind: 'table'; rows: Cell[][] }
     | { kind: 'math'; tex: string; display: boolean }
+    | { kind: 'mathLine'; parts: Piece[] }
     | { kind: 'heading'; level: number; parts: Piece[] }
     | { kind: 'rule' }
     | { kind: 'code'; language?: string; opening?: number; closing?: number }
@@ -42,6 +48,34 @@ export function active(block: Span, selections: readonly Selection[]) {
   })
 }
 const md = new MarkdownIt({ html: false, linkify: false, typographer: false })
+
+// Stop markdown-it's table reader *before* it pads plain paragraphs with
+// empty cells. The next block is then parsed normally, at its real line.
+const tableRules = new MarkdownIt('zero').block.ruler
+tableRules.enableOnly(['table'])
+const [startsTable] = tableRules.getRules('')
+md.block.ruler.before(
+  'table',
+  'compact_table_end',
+  (s, line, end, silent) => {
+    if (!silent || s.parentType !== 'table') return false
+    const row = s.src.slice(s.bMarks[line] + s.tShift[line], s.eMarks[line])
+    if (!/(?<!\\)\|/.test(row) || startsTable(s, line, end, true)) return true
+    if (row.startsWith('|') || /(?<!\\)\|\s*$/.test(row)) return false
+    // A vertical bar within inline code or math is not a column separator.
+    const inline = md.parseInline(row, {})[0].children ?? []
+    let from = 0
+    for (const token of inline) {
+      if (!token.meta || !['inline_tex', 'code_inline'].includes(token.type)) continue
+      const span = token.meta as { from: number; to: number }
+      if (/(?<!\\)\|/.test(row.slice(from, span.from))) return false
+      from = span.to
+    }
+    return !/(?<!\\)\|/.test(row.slice(from))
+  },
+  { alt: ['blockquote'] },
+)
+
 // Preserve source offsets while letting markdown-it handle escaped and
 // variable-length backtick runs, including literal backticks inside code.
 const codeRules = new MarkdownIt('zero').inline.ruler
@@ -90,18 +124,16 @@ md.inline.ruler.before('escape', 'inline_tex', (s, silent) => {
   const p = s.pos,
     src = s.src
   const paren = src.startsWith('\\(', p)
-  if (
-    !paren &&
-    (src[p] !== '$' || src[p + 1] === '$' || src[p - 1] === '$' || /\s/.test(src[p + 1] || ''))
-  )
-    return false
+  const bracket = src.startsWith('\\[', p)
+  if (!paren && !bracket && (src[p] !== '$' || src[p - 1] === '$')) return false
   if (escaped(src, p)) return false
-  const finish = paren ? '\\)' : '$',
+  const finish = paren ? '\\)' : bracket ? '\\]' : src[p + 1] === '$' ? '$$' : '$',
     len = finish.length
+  if (finish === '$' && /\s/.test(src[p + 1] || '')) return false
   for (let i = p + len; i + len <= s.posMax && i - p < 4096; i++) {
     if (src[i] === '\n') return false
     if (!src.startsWith(finish, i) || escaped(src, i)) continue
-    if (!paren && (/\s/.test(src[i - 1]) || /[\d$]/.test(src[i + 1] || ''))) return false
+    if (finish === '$' && (/\s/.test(src[i - 1]) || /[\d$]/.test(src[i + 1] || ''))) return false
     const text = src.slice(p + len, i).trim()
     if (!text) return false
     if (!silent) {
@@ -240,11 +272,46 @@ export function parseDocument(source: string): Block[] {
         level: t.markup.length,
         parts: parts(tokens[++i]),
       })
-    } else if (t.type === 'inline' && tokens[i - 1]?.type === 'paragraph_open') {
+    } else if (
+      t.type === 'inline' &&
+      (tokens[i - 1]?.type === 'paragraph_open' ||
+        (tokens[i - 1]?.type === 'heading_open' && ['-', '='].includes(tokens[i - 1].markup)))
+    ) {
+      // A Setext underline can absorb several lines of paragraph tokens.
+      // Its inline token still maps exactly to the original content lines.
       for (let row = first; row <= last; row++) {
         const line = lines[row]
-        if (!line.includes('$') && !line.includes('\\(') && !line.includes('`')) continue
-        for (const c of md.parseInline(line, {})[0].children ?? []) {
+        if (
+          !line.includes('$') &&
+          !line.includes('\\(') &&
+          !line.includes('\\[') &&
+          !line.includes('`')
+        )
+          continue
+        const inline = md.parseInline(line, {})[0]
+        const children = inline.children ?? []
+        // Draw one shared baseline for tall formulas and accompanying text.
+        // Only group plain prose. Links, code and formatting retain their own
+        // source positions and normal independent cursor handling.
+        if (
+          children.every((c) => c.type === 'text' || c.type === 'inline_tex') &&
+          children.some((c) => c.type === 'inline_tex' && c.markup !== line.trim()) &&
+          inlineRows.some((test) => test.test(line))
+        ) {
+          const pieces: Piece[] = []
+          let pos = 0
+          for (const c of children) {
+            if (c.type !== 'inline_tex') continue
+            const { from, to } = c.meta as { from: number; to: number }
+            if (from > pos) pieces.push({ style: 'text', text: line.slice(pos, from) })
+            pieces.push({ style: 'math', text: c.content, source: c.markup })
+            pos = to
+          }
+          if (pos < line.length) pieces.push({ style: 'text', text: line.slice(pos) })
+          blocks.push({ kind: 'mathLine', first: row, last: row, parts: pieces })
+          continue
+        }
+        for (const c of children) {
           if ((c.type !== 'inline_tex' && c.type !== 'code_inline') || !c.meta) continue
           const { from, to } = c.meta as { from: number; to: number }
           if (c.type === 'code_inline') {
@@ -257,16 +324,17 @@ export function parseDocument(source: string): Block[] {
                 to,
                 ticks: c.markup.length,
               })
-          } else if (line.slice(from, to) === c.markup)
+          } else if (line.slice(from, to) === c.markup) {
+            const display = line.trim() === c.markup
             blocks.push({
               kind: 'math',
               first: row,
               last: row,
-              display: false,
-              from,
-              to,
               tex: c.content,
+              display,
+              ...(display ? {} : { from, to }),
             })
+          }
         }
       }
     }

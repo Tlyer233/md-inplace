@@ -1,10 +1,15 @@
 import { typeset } from './formula'
 import type { Block, Cell, Piece } from './markdown'
 import grammar from '../syntaxes/table.tmLanguage.json'
+import displayGrammar from '../syntaxes/display.tmLanguage.json'
 
 // Use the very same rule as the TextMate injection. A mismatch would make
 // one SVG span only half a row (or twice its width) when the editor zooms.
 export const tallCellScope = grammar.patterns[0].name
+export const displayScope = displayGrammar.patterns[0].name
+const displayRows = displayGrammar.patterns
+  .filter((rule) => rule.name === displayScope)
+  .map((rule) => new RegExp(rule.match))
 const tallRow = new RegExp(grammar.patterns[0].match)
 
 export interface Options {
@@ -17,6 +22,8 @@ export interface Options {
   headings: boolean
   code: boolean
   tallCells: boolean
+  tallDisplay: boolean
+  tallInline: boolean
 }
 export interface Tile {
   // The range follows the source text, even if the drawing is narrower.
@@ -94,8 +101,9 @@ function formula(tex: string, display: boolean, size: number, limit: number, col
   const scale = Math.min(size / 1000, limit / math.height)
   const width = Math.ceil(math.width * scale),
     height = math.height * scale
-  // Display-style sums with limits can be three em tall even inside a cell.
-  if (width > 4096 || width < 1 || height < 1 || scale * 1000 < size / 3) return
+  // A valid box or matrix can exceed three em. Fit its full bounding box,
+  // even when the editor uses compact line heights.
+  if (width > 4096 || width < 1 || height < 1) return
   return {
     width,
     height,
@@ -122,6 +130,7 @@ function rich(
   size: number,
   bold: boolean,
   title = false,
+  prose = false,
 ): Fragment {
   const c = o.dark ? palettes.dark : palettes.light
   let svg = '',
@@ -163,12 +172,13 @@ function rich(
       : escape(text)
     const color = code ? c.code : part.style === 'break' ? c.muted : title ? c.title : c.ink
     const weight = bold || part.style === 'bold' ? 600 : 400
-    const font = code
-      ? '"Sarasa Term SC",Menlo,monospace'
-      : '"PingFang SC","Microsoft YaHei",sans-serif'
+    const font =
+      code || prose
+        ? '"Sarasa Term SC",Menlo,monospace'
+        : '"PingFang SC","Microsoft YaHei",sans-serif'
     const fontSize = code ? Math.round(size * 0.92) : size
     const cells = columns(text) - Number(opener)
-    const width = Math.max(1, Math.ceil(cells * fontSize * (code ? 0.605 : 0.533)))
+    const width = Math.max(1, Math.ceil(cells * fontSize * (code ? 0.605 : prose ? 0.5 : 0.533)))
     if (code) {
       const chipHeight = Math.min(lineHeight - 4, size * 1.45)
       svg +=
@@ -247,7 +257,17 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
   // Native inline image attachments align to the text baseline. A full
   // line-height box would push the surrounding paragraph below its neighbors.
   const size = Math.min(o.size, Math.floor(o.height * 0.8))
-  const h = block.from === undefined ? o.height : Math.round(o.height * 0.62)
+  const tallDisplay =
+    block.kind === 'math' &&
+    block.display &&
+    first === last &&
+    o.tallDisplay &&
+    displayRows.some((re) => re.test(lines[first]))
+  const h = tallDisplay
+    ? o.height * 3
+    : block.from === undefined
+      ? o.height
+      : Math.round(o.height * 0.62)
   const count = last - first + 1
   const tiles: Tile[] = []
   const draw = (line: number, w: number, body: string, height = h) => {
@@ -315,14 +335,20 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
         draw(first + 1, width, '<g transform="translate(0 -' + h + ')">' + body + '</g>')
       } else draw(first + i + 1, width, body, rh)
     })
+  } else if (block.kind === 'mathLine' && o.math) {
+    const height = o.height * (o.tallInline ? 2 : 1)
+    const row = rich(block.parts, o, height, size, false, false, true)
+    draw(first, row.width, row.svg, height)
   } else if (block.kind === 'math' && o.math) {
     if (count > 32) return []
     const available = h * count
     const m = formula(
       block.tex,
       block.display,
-      size * (block.display ? 1.32 : 1.1),
-      block.display ? available - 2 : available,
+      size * (block.display ? 1.5 : 1.1),
+      block.display
+        ? available - (available >= o.height * 3 ? Math.round(size * 0.55) : 2)
+        : available,
       c.ink,
     )
     if (!m) return []

@@ -1,0 +1,166 @@
+{
+  "scopeName": "md-inplace.display.injection",
+  "injectionSelector": "L:text.html.markdown - (comment, string, markup.inline.raw.string.markdown, markup.math.block.markdown, markup.fenced_code.block.markdown, markup.raw.block.markdown, markup.table.markdown, meta.embedded.block.frontmatter)",
+  "patterns": [
+    {
+      "name": "markup.math.display.md-inplace",
+      "match": "^ {0,3}(\\$\\$)([^$\\n]+)(\\$\\$)[ \\t]*$",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.math.begin.markdown"
+        },
+        "2": {
+          "name": "meta.embedded.math.markdown",
+          "patterns": [
+            {
+              "include": "text.html.markdown.math#math"
+            }
+          ]
+        },
+        "3": {
+          "name": "punctuation.definition.math.end.markdown"
+        }
+      }
+    },
+    {
+      "name": "markup.math.display.md-inplace",
+      "match": "^ {0,3}(\\\\\\[)((?:(?!\\\\\\]).)+)(\\\\\\])[ \\t]*$",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.math.begin.markdown"
+        },
+        "2": {
+          "name": "meta.embedded.math.markdown",
+          "patterns": [
+            {
+              "include": "text.html.markdown.math#math"
+            }
+          ]
+        },
+        "3": {
+          "name": "punctuation.definition.math.end.markdown"
+        }
+      }
+    },
+    {
+      "name": "markup.math.display.md-inplace",
+      "match": "^ {0,3}(\\\\\\()((?:(?!\\\\\\)).)+)(\\\\\\))[ \\t]*$",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.math.begin.markdown"
+        },
+        "2": {
+          "name": "meta.embedded.math.markdown",
+          "patterns": [
+            {
+              "include": "text.html.markdown.math#math"
+            }
+          ]
+        },
+        "3": {
+          "name": "punctuation.definition.math.end.markdown"
+        }
+      }
+    },
+    {
+      "name": "markup.math.display.md-inplace",
+      "match": "^ {0,3}(\\$)((?=\\S)[^$\\n]+(?<!\\s))(\\$)[ \\t]*$",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.math.begin.markdown"
+        },
+        "2": {
+          "name": "meta.embedded.math.markdown",
+          "patterns": [
+            {
+              "include": "text.html.markdown.math#math"
+            }
+          ]
+        },
+        "3": {
+          "name": "punctuation.definition.math.end.markdown"
+        }
+      }
+    },
+    {
+      "name": "markup.math.inline.md-inplace-tall",
+      "match": "(\\\\\\()((?:(?!\\\\\\)).)*?\\\\(?:box(?:ed)?|fbox|bbox|[cdt]?frac|[dt]?binom|sum|prod|(?:i+|o)nt|begin|overset|underset|overbrace|underbrace|displaystyle|substack|stackrel|limits)\\b(?:(?!\\\\\\)).)*)(\\\\\\))",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.math.begin.markdown"
+        },
+        "2": {
+          "name": "meta.embedded.math.markdown",
+          "patterns": [
+            {
+              "include": "text.html.markdown.math#math"
+            }
+          ]
+        },
+        "3": {
+          "name": "punctuation.definition.math.end.markdown"
+        }
+      }
+    },
+    {
+      "name": "markup.math.inline.md-inplace-tall",
+      "match": "(?:^|[^\\\\$\\x60])(\\$\\$)([^$\\n]+)(\\$\\$)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.math.begin.markdown"
+        },
+        "2": {
+          "name": "meta.embedded.math.markdown",
+          "patterns": [
+            {
+              "include": "text.html.markdown.math#math"
+            }
+          ]
+        },
+        "3": {
+          "name": "punctuation.definition.math.end.markdown"
+        }
+      }
+    },
+    {
+      "name": "markup.math.inline.md-inplace-tall",
+      "match": "(?:^|[^\\\\$\\x60])(\\$)([^$\\n]*?\\\\(?:box(?:ed)?|fbox|bbox|[cdt]?frac|[dt]?binom|sum|prod|(?:i+|o)nt|begin|overset|underset|overbrace|underbrace|displaystyle|substack|stackrel|limits)\\b[^$\\n]*)(\\$)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.math.begin.markdown"
+        },
+        "2": {
+          "name": "meta.embedded.math.markdown",
+          "patterns": [
+            {
+              "include": "text.html.markdown.math#math"
+            }
+          ]
+        },
+        "3": {
+          "name": "punctuation.definition.math.end.markdown"
+        }
+      }
+    },
+    {
+      "name": "markup.math.inline.md-inplace-tall",
+      "match": "(\\\\\\[)((?:(?!\\\\\\]).)+)(\\\\\\])",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.math.begin.markdown"
+        },
+        "2": {
+          "name": "meta.embedded.math.markdown",
+          "patterns": [
+            {
+              "include": "text.html.markdown.math#math"
+            }
+          ]
+        },
+        "3": {
+          "name": "punctuation.definition.math.end.markdown"
+        }
+      }
+    }
+  ]
+}
