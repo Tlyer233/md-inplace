@@ -104,7 +104,10 @@ test('code fences, inline code, escaped dollars and currency are not formulas', 
     'price $10 or $20',
     '\\$z$',
   ].join('\n')
-  assert.deepEqual(parseDocument(str), [])
+  assert.deepEqual(
+    parseDocument(str).map((b) => b.kind),
+    ['code', 'code', 'inlineCode'],
+  )
 })
 test('incomplete, unsafe and unsupported formulas keep their original text', () => {
   for (const s of [
@@ -222,4 +225,110 @@ test('display-style limits fit a table cell at the default Mac line height', () 
     assert.doesNotMatch(row.svg, /displaystyle/)
     assert.equal(row.height, 18)
   }
+})
+
+test('only formula and explicit-break data rows get extra room, without shifting columns', () => {
+  const text = [
+    '| 名称 | 公式 |',
+    '|---|---|',
+    '| 权重 | \\(\\displaystyle \\frac{D_i(j)}{2\\varepsilon_i}\\) |',
+    '| 普通 | hello |',
+    '| 分组 | A<br/>B |',
+    '| 分类 | $H(x)=\\displaystyle\\sum_{i=1}^T\\alpha_i h_i(x)$ |',
+  ].join('\n')
+  const rows = run(text, { tallCells: true }),
+    compact = run(text, { tallCells: false })
+  assert.deepEqual(
+    rows.map((t) => t.height),
+    [21, 21, 42, 21, 42, 42],
+  )
+  const css = rows.map((t) => attachmentSize(t, text.split('\n')[t.line], opts.height))
+  for (const zoom of [0.5, 1, 2.4]) {
+    const widths = css.map((s, i) => parseFloat(s.width) * rows[i].height * zoom)
+    assert.ok(widths.every((w) => Math.abs(w - widths[0]) < 1e-6))
+    assert.ok(css.every((s) => s.height === '1lh'))
+  }
+  for (const i of [2, 5]) {
+    const height = (t) => Number(t.svg.match(/<svg width="[^"]+" height="([^"]+)"/)[1])
+    assert.ok(height(rows[i]) > height(compact[i]) * 1.7)
+    assert.ok(height(rows[i]) < rows[i].height - 4)
+  }
+  const plain = run('Name|Value\n---|---\nX|$x_1$', { tallCells: true })
+  assert.ok(plain.every((t) => t.height === opts.height))
+})
+test('HTML and Markdown rules exclude YAML, Setext headings and code', () => {
+  const lines = [
+    '---',
+    'title: Note',
+    '---',
+    '',
+    'Text',
+    '---',
+    '',
+    '---',
+    '***',
+    '___',
+    '<hr>',
+    '<HR />',
+    '<hr/>',
+    '<hr onclick="x">',
+    '',
+    '~~~text',
+    '<hr/>',
+    '***',
+    '~~~',
+  ]
+  const blocks = parseDocument(lines.join('\n'))
+  assert.deepEqual(
+    blocks.filter((b) => b.kind === 'rule').map((b) => b.first),
+    [7, 8, 9, 10, 11, 12],
+  )
+  assert.deepEqual(
+    blocks.filter((b) => b.kind === 'code').map((b) => [b.first, b.last]),
+    [[15, 18]],
+  )
+})
+test('entering any part of a code block exposes both fences, incomplete fences stay visible', () => {
+  const lines = [
+    'intro',
+    '',
+    '````python',
+    '```',
+    '$x$ | # title',
+    '````',
+    '',
+    '~~~js',
+    'const k = 3',
+    '~~~~',
+    '',
+    '~~~',
+    'unfinished',
+  ]
+  const blocks = parseDocument(lines.join('\n'))
+  assert.deepEqual(
+    blocks.map((b) => [b.kind, b.language, b.first, b.last]),
+    [
+      ['code', 'python', 2, 5],
+      ['code', 'js', 7, 9],
+    ],
+  )
+  assert.equal(active(blocks[0], [span(point(1), point(4))]), true)
+  for (let row = 2; row <= 5; row++) assert.equal(active(blocks[0], [span(point(row))]), true)
+  assert.ok(!active(blocks[0], [span(point(7))]))
+  assert.equal(parseDocument('    const t = 1')[0].kind, 'code')
+  assert.equal(parseDocument('> ~~~js\n> x\n> ~~~')[0].opening, 2)
+})
+test('inline code uses UTF-16 offsets, preserves backticks and excludes math', () => {
+  const source = '📚 `$x$` 和 `` a ` b `` 及 $y$，\\`escaped\\`'
+  const blocks = parseDocument(source)
+  assert.deepEqual(
+    blocks.map((b) => [b.kind, source.slice(b.from, b.to)]),
+    [
+      ['inlineCode', '`$x$`'],
+      ['inlineCode', '`` a ` b ``'],
+      ['math', '$y$'],
+    ],
+  )
+  assert.ok(active(blocks[0], [span(point(0, 4))]))
+  assert.ok(!active(blocks[1], [span(point(0, 4))]))
 })

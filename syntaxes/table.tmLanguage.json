@@ -1,0 +1,10 @@
+{
+  "scopeName": "md-inplace.table.injection",
+  "injectionSelector": "L:markup.table.markdown",
+  "patterns": [
+    {
+      "name": "punctuation.definition.table.markdown.md-inplace-tall",
+      "match": "^\\|(?=[^\\n]*?(?:\\\\\\(|\\$[^$\\n]+\\$|(?:<[bB][rR][ \\t]*/?>)))"
+    }
+  ]
+}

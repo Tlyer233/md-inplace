@@ -1,5 +1,11 @@
 import { typeset } from './formula'
 import type { Block, Cell, Piece } from './markdown'
+import grammar from '../syntaxes/table.tmLanguage.json'
+
+// Use the very same rule as the TextMate injection. A mismatch would make
+// one SVG span only half a row (or twice its width) when the editor zooms.
+export const tallCellScope = grammar.patterns[0].name
+const tallRow = new RegExp(grammar.patterns[0].match)
 
 export interface Options {
   size: number
@@ -9,6 +15,8 @@ export interface Options {
   math: boolean
   rules: boolean
   headings: boolean
+  code: boolean
+  tallCells: boolean
 }
 export interface Tile {
   // The range follows the source text, even if the drawing is narrower.
@@ -70,8 +78,11 @@ export function columns(s: string) {
 // editor.fontSize or editor.lineHeight. Size both the image and its overlap
 // from the current row's CSS line height, including in split editors.
 export function attachmentSize(tile: Tile, line: string, lineHeight: number) {
-  const width = tile.width / lineHeight + 'lh'
-  const height = tile.height / lineHeight + 'lh'
+  // A table row with a tall expression has its own, larger 1lh. Divide by
+  // the row's logical height so every row still has the same column widths.
+  const unit = tile.inline ? lineHeight : tile.height
+  const width = tile.width / unit + 'lh'
+  const height = tile.height / unit + 'lh'
   const source = '-' + columns(line.slice(tile.from, tile.to)) + 'ch'
   const overlap = tile.inline ? source : 'max(-' + width + ', ' + source + ')'
   return { width, height, margin: '0 ' + overlap + ' 0 0' }
@@ -117,10 +128,17 @@ function rich(
     x = 0
   for (const part of parts) {
     if (!part.text) continue
+    const roomy = !title && lineHeight > size * 2
     const math =
       part.style === 'math' &&
       o.math &&
-      formula(part.text, false, size * 1.1, lineHeight - 2, c.ink)
+      formula(
+        part.text,
+        false,
+        size * (roomy ? 1.22 : 1.1),
+        lineHeight - (roomy ? size * 0.46 : 2),
+        c.ink,
+      )
     if (math) {
       svg +=
         '<g transform="translate(' +
@@ -130,7 +148,7 @@ function rich(
         ')">' +
         math.svg +
         '</g>'
-      x += math.width + 1
+      x += math.width + (roomy ? Math.round(size * 0.28) : 1)
       continue
     }
     const code = part.style === 'code'
@@ -152,13 +170,16 @@ function rich(
     const cells = columns(text) - Number(opener)
     const width = Math.max(1, Math.ceil(cells * fontSize * (code ? 0.605 : 0.533)))
     if (code) {
+      const chipHeight = Math.min(lineHeight - 4, size * 1.45)
       svg +=
         '<rect x="' +
         x +
-        '" y="2" width="' +
+        '" y="' +
+        (lineHeight - chipHeight) / 2 +
+        '" width="' +
         (width + 8) +
         '" height="' +
-        (lineHeight - 4) +
+        chipHeight +
         '" rx="3" fill="' +
         c.chip +
         '"/>'
@@ -229,22 +250,29 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
   const h = block.from === undefined ? o.height : Math.round(o.height * 0.62)
   const count = last - first + 1
   const tiles: Tile[] = []
-  const draw = (line: number, w: number, body: string) => {
+  const draw = (line: number, w: number, body: string, height = h) => {
     const from = block.from ?? 0,
       to = block.to ?? lines[line].length
     const width = Math.ceil(w)
     if (!body || width < 1 || width > 8192 || body.length > 290000) return
     // Intrinsic width/height force Chromium's generated content to stay at
     // its original size even when the surrounding attachment scales.
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${h}">${body}</svg>`
-    tiles.push({ line, from, to, svg, width, height: h, inline: block.from !== undefined })
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">${body}</svg>`
+    tiles.push({ line, from, to, svg, width, height, inline: block.from !== undefined })
   }
   if (block.kind === 'table' && o.tables) {
     if (count > 400 || count * block.rows[0].length > 2400) return []
-    const pad = Math.round(size * 0.7)
+    const pad = Math.round(size * 0.9)
+    // Mirror the leading-pipe table scope in VS Code's Markdown grammar.
+    let nativeTable = false
+    const tallRows = lines.slice(first, last + 1).map((text) => {
+      if (nativeTable && text.startsWith('|')) return tallRow.test(text)
+      nativeTable = o.tallCells && /^\|[^|].+\|\s*$/.test(text)
+      return false
+    })
     const widths = block.rows[0].map(() => size * 2)
     const rowData = block.rows.map((row, i) => {
-      const rh = i === 0 ? 2 * h : h
+      const rh = i === 0 || tallRows[i + 1] ? 2 * h : h
       const fragments = row.map((cell, j) => {
         const fragment = cellContent(cell, o, rh, size, i === 0)
         widths[j] = Math.max(widths[j], fragment.width + 2 * pad)
@@ -285,7 +313,7 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
       if (i === 0) {
         draw(first, width, body)
         draw(first + 1, width, '<g transform="translate(0 -' + h + ')">' + body + '</g>')
-      } else draw(first + i + 1, width, body)
+      } else draw(first + i + 1, width, body, rh)
     })
   } else if (block.kind === 'math' && o.math) {
     if (count > 32) return []
@@ -311,8 +339,6 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
           m.svg +
           '</g>',
       )
-  } else if (block.kind === 'rule' && o.rules) {
-    draw(first, 640, '<path d="M0 ' + (Math.floor(h / 2) + 0.5) + 'H640" stroke="' + c.grid + '"/>')
   } else if (block.kind === 'heading' && o.headings) {
     const bar = block.level <= 2 ? 3 : 2
     const f = rich(

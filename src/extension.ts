@@ -1,6 +1,6 @@
 import * as v from 'vscode'
 import { parseDocument, active, type Block } from './markdown'
-import { render, attachmentSize, type Options } from './render'
+import { render, attachmentSize, tallCellScope, type Options } from './render'
 
 const { window: win, workspace: ws } = v
 interface Model {
@@ -11,6 +11,11 @@ interface Model {
 interface Layer {
   images: v.DecorationOptions[]
   ranges: v.Range[]
+  rules?: v.Range[]
+  blocks?: v.Range[]
+  bars?: v.Range[]
+  indent?: v.Range[]
+  inlineCode?: v.Range[]
 }
 const models = new WeakMap<v.TextDocument, Model>()
 const rendered = new WeakMap<Block, { key: string; layer: Layer }>()
@@ -24,7 +29,17 @@ function options(doc: v.TextDocument): Options {
   const lh = editor.get<number>('lineHeight', 0)
   const factor = lh > 0 ? lh : process.platform === 'darwin' ? 1.5 : 1.35
   const height = Math.max(8, Math.round(lh >= 8 ? lh : size * factor))
-  const dark = [v.ColorThemeKind.Dark, v.ColorThemeKind.HighContrast].includes(win.activeColorTheme.kind)
+  const dark = [v.ColorThemeKind.Dark, v.ColorThemeKind.HighContrast].includes(
+    win.activeColorTheme.kind,
+  )
+  const colors = editor.get<{
+    textMateRules?: { scope: string; settings?: { lineHeight?: number } }[]
+  }>('tokenColorCustomizations')
+  const tallCells =
+    Array.isArray(colors?.textMateRules) &&
+    colors.textMateRules.some(
+      (rule) => rule?.scope === tallCellScope && rule.settings?.lineHeight === 2,
+    )
   return {
     size,
     height,
@@ -33,6 +48,8 @@ function options(doc: v.TextDocument): Options {
     math: cfg.get('math', true),
     rules: cfg.get('rules', true),
     headings: cfg.get('headings', true),
+    code: cfg.get('code', true),
+    tallCells,
   }
 }
 
@@ -48,9 +65,44 @@ function modelFor(doc: v.TextDocument) {
 function layerFor(block: Block, lines: string[], o: Options, key: string): Layer {
   const prior = rendered.get(block)
   if (prior?.key === key) return prior.layer
-  const tiles = render(block, lines, o)
   const ranges: v.Range[] = [],
     images: v.DecorationOptions[] = []
+  const layer: Layer = { ranges, images }
+  const { first, last } = block
+  const line = (n: number, start = 0) => new v.Range(n, start, n, lines[n].length)
+  const point = (n: number, column = 0) => new v.Range(n, column, n, column)
+  if (block.kind === 'rule' && o.rules) {
+    ranges.push(line(first))
+    layer.rules = [point(first)]
+  } else if (block.kind === 'code' && o.code) {
+    layer.blocks = [new v.Range(first, 0, last, lines[last].length)]
+    if (block.opening !== undefined && block.closing !== undefined) {
+      ranges.push(line(first, block.opening), line(last, block.closing))
+      layer.bars = [line(first)]
+      const label = block.language || 'code'
+      images.push({
+        range: point(first, block.opening),
+        renderOptions: {
+          before: {
+            contentText: '</>  ' + label,
+            color: o.dark ? '#a5d6e9' : '#215673',
+            fontWeight: '600',
+            margin: '0 0 0 0.9em',
+          },
+        },
+      })
+      layer.indent = []
+      for (let n = first + 1; n < last; n++) if (lines[n].length) layer.indent.push(point(n))
+    }
+  } else if (block.kind === 'inlineCode' && o.code) {
+    const { from, to, ticks } = block
+    layer.inlineCode = [new v.Range(first, from, first, to)]
+    ranges.push(
+      new v.Range(first, from, first, from + ticks),
+      new v.Range(first, to - ticks, first, to),
+    )
+  }
+  const tiles = render(block, lines, o)
   for (const t of tiles) {
     const range = new v.Range(t.line, t.from, t.line, t.to)
     if (!range.isEmpty) ranges.push(range)
@@ -67,12 +119,13 @@ function layerFor(block: Block, lines: string[], o: Options, key: string): Layer
       },
     })
   }
-  const layer = { ranges, images }
   rendered.set(block, { key, layer })
   return layer
 }
 function eligible(doc: v.TextDocument) {
-  return doc.languageId === 'markdown' && ['file', 'vscode-remote', 'untitled'].includes(doc.uri.scheme)
+  return (
+    doc.languageId === 'markdown' && ['file', 'vscode-remote', 'untitled'].includes(doc.uri.scheme)
+  )
 }
 
 export function activate(context: v.ExtensionContext) {
@@ -83,6 +136,42 @@ export function activate(context: v.ExtensionContext) {
   const draw = win.createTextEditorDecorationType({
     rangeBehavior: v.DecorationRangeBehavior.ClosedClosed,
   })
+  // Keep the body of fenced code as real TextMate tokens, including tabs,
+  // whitespace and the active theme's syntax colors.
+  const native = {
+    rules: win.createTextEditorDecorationType({
+      // A percentage would follow the three source characters. Paint through
+      // the viewport and cancel the advance so it doesn't add scroll width.
+      before: {
+        contentText: '',
+        width: '100vw',
+        height: '1px',
+        margin: '0 -100vw 0.22lh 0',
+        backgroundColor: new v.ThemeColor('editorGroup.border'),
+      },
+      dark: { before: { backgroundColor: '#686878' } },
+      light: { before: { backgroundColor: '#a8afbd' } },
+    }),
+    blocks: win.createTextEditorDecorationType({
+      isWholeLine: true,
+      borderStyle: 'solid',
+      borderWidth: '0 0 0 2px',
+      dark: { backgroundColor: '#808ea316', borderColor: '#576c82' },
+      light: { backgroundColor: '#62749310', borderColor: '#90a8bd' },
+    }),
+    bars: win.createTextEditorDecorationType({
+      isWholeLine: true,
+      dark: { backgroundColor: '#8db7d61b' },
+      light: { backgroundColor: '#55789714' },
+    }),
+    indent: win.createTextEditorDecorationType({ before: { contentText: '', width: '0.9em' } }),
+    inlineCode: win.createTextEditorDecorationType({
+      borderRadius: '3px',
+      dark: { backgroundColor: '#668fa430', color: '#9bd6cb' },
+      light: { backgroundColor: '#6695ad24', color: '#196760' },
+    }),
+  }
+  const decorations = Object.entries(native) as [keyof typeof native, v.TextEditorDecorationType][]
   const apply = (ed: v.TextEditor, layers: Layer[]) => {
     const previous = displayed.get(ed)
     if (!previous && !layers.length) return
@@ -95,11 +184,22 @@ export function activate(context: v.ExtensionContext) {
       draw,
       layers.flatMap((l) => l.images),
     )
+    for (const [kind, decoration] of decorations) {
+      if (previous?.some((l) => l[kind]) || layers.some((l) => l[kind]))
+        ed.setDecorations(
+          decoration,
+          layers.flatMap((l) => l[kind] ?? []),
+        )
+    }
     displayed.set(ed, layers)
   }
   function update(ed: v.TextEditor) {
     const doc = ed.document
-    if (!eligible(doc) || doc.isClosed || !ws.getConfiguration('mdInplace', doc).get('enabled', true)) {
+    if (
+      !eligible(doc) ||
+      doc.isClosed ||
+      !ws.getConfiguration('mdInplace', doc).get('enabled', true)
+    ) {
       apply(ed, [])
       return
     }
@@ -118,7 +218,8 @@ export function activate(context: v.ExtensionContext) {
         )
           continue
         const layer = layerFor(block, model.lines, cfg, key)
-        if (layer.images.length) layers.push(layer)
+        if (layer.images.length || layer.rules || layer.blocks || layer.inlineCode)
+          layers.push(layer)
       }
       apply(ed, layers)
     } catch (error) {
@@ -134,6 +235,7 @@ export function activate(context: v.ExtensionContext) {
   context.subscriptions.push(
     hide,
     draw,
+    ...Object.values(native),
     v.commands.registerCommand('mdInplace.toggle', async () => {
       const config = ws.getConfiguration('mdInplace', win.activeTextEditor?.document)
       const level = config.inspect<boolean>('enabled')
@@ -151,9 +253,13 @@ export function activate(context: v.ExtensionContext) {
     win.onDidChangeActiveColorTheme(refresh),
     ws.onDidChangeConfiguration((e) => {
       if (
-        ['mdInplace', 'editor.fontSize', 'editor.lineHeight', 'editor.fontFamily'].some((k) =>
-          e.affectsConfiguration(k),
-        )
+        [
+          'mdInplace',
+          'editor.fontSize',
+          'editor.lineHeight',
+          'editor.fontFamily',
+          'editor.tokenColorCustomizations',
+        ].some((k) => e.affectsConfiguration(k))
       )
         refresh()
     }),

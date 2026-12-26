@@ -21,6 +21,8 @@ export type Block = Span &
     | { kind: 'math'; tex: string; display: boolean }
     | { kind: 'heading'; level: number; parts: Piece[] }
     | { kind: 'rule' }
+    | { kind: 'code'; language?: string; opening?: number; closing?: number }
+    | { kind: 'inlineCode'; from: number; to: number; ticks: number }
   )
 export interface Selection {
   start: { line: number; character: number }
@@ -40,6 +42,35 @@ export function active(block: Span, selections: readonly Selection[]) {
   })
 }
 const md = new MarkdownIt({ html: false, linkify: false, typographer: false })
+// Preserve source offsets while letting markdown-it handle escaped and
+// variable-length backtick runs, including literal backticks inside code.
+const codeRules = new MarkdownIt('zero').inline.ruler
+codeRules.enableOnly(['backticks'])
+const [backticks] = codeRules.getRules('')
+md.inline.ruler.at('backticks', (s, silent) => {
+  const from = s.pos,
+    before = s.tokens.length
+  const matched = backticks(s, silent)
+  const token = s.tokens[s.tokens.length - 1]
+  if (!silent && matched && s.tokens.length > before && token.type === 'code_inline')
+    token.meta = { from, to: s.pos }
+  return matched
+})
+md.block.ruler.before(
+  'fence',
+  'html_rule',
+  (s, start, _end, silent) => {
+    if (s.blkIndent || s.sCount[start] >= 4) return false
+    const text = s.src.slice(s.bMarks[start] + s.tShift[start], s.eMarks[start])
+    if (!/^<hr[ \t]*\/?>[ \t]*$/i.test(text)) return false
+    if (!silent) {
+      s.push('hr', 'hr', 0).map = [start, start + 1]
+      s.line = start + 1
+    }
+    return true
+  },
+  { alt: ['paragraph'] },
+)
 const bareBreak = /<br[ \t]*\/?>/iy
 md.inline.ruler.before('html_inline', 'bare_break', (s, silent) => {
   if (s.src[s.pos] !== '<') return false
@@ -122,12 +153,14 @@ function parts(t: Token): Piece[] {
     else if (c.type === 'strong_close') strong--
     else if (c.type === 'em_open') em++
     else if (c.type === 'em_close') em--
-    else if (c.type === 'inline_tex') result.push({ style: 'math', text: c.content, source: c.markup })
+    else if (c.type === 'inline_tex')
+      result.push({ style: 'math', text: c.content, source: c.markup })
     else if (c.type === 'code_inline') result.push({ style: 'code', text: c.content })
     else if (c.type === 'hardbreak' || c.type === 'softbreak')
       result.push({ style: 'break', text: ' ↵ ' })
     else if (c.type === 'image') result.push({ style: 'text', text: c.content || 'image' })
-    else if (c.content) result.push({ style: strong ? 'bold' : em ? 'em' : 'text', text: c.content })
+    else if (c.content)
+      result.push({ style: strong ? 'bold' : em ? 'em' : 'text', text: c.content })
   }
   return result
 }
@@ -154,7 +187,8 @@ function table(
   for (let i = first; i <= last; i++) {
     const line = lines[i].trim()
     const pipes = line.match(/(?<!\\)\|/g)?.length ?? 0
-    if (pipes + 1 - Number(line.startsWith('|')) - Number(line.endsWith('|')) > rows[0].length) return
+    if (pipes + 1 - Number(line.startsWith('|')) - Number(line.endsWith('|')) > rows[0].length)
+      return
   }
   return rows
 }
@@ -179,18 +213,51 @@ export function parseDocument(source: string): Block[] {
       if (rows) blocks.push({ kind: 'table', first, last, rows })
     } else if (t.type === 'display_tex' && !t.level) {
       blocks.push({ kind: 'math', display: true, first, last, tex: t.content })
+    } else if (t.type === 'fence') {
+      const opening = lines[first].indexOf(t.markup)
+      const closing = lines[last].indexOf(t.markup)
+      // Keep an unfinished block visible. A shorter run or a different
+      // marker in the final line is still part of the code.
+      if (last <= first || opening < 0 || closing < 0) continue
+      const end = lines[last].slice(closing).trimEnd()
+      if (!Array.from(end).every((ch) => ch === t.markup[0])) continue
+      if (!/^[\s>]*$/.test(lines[last].slice(0, closing))) continue
+      blocks.push({ kind: 'code', first, last, opening, closing, language: t.info.trim() })
+    } else if (t.type === 'code_block') {
+      blocks.push({ kind: 'code', first, last })
     } else if (t.type === 'hr' && !t.level) {
       blocks.push({ kind: 'rule', first, last })
-    } else if (t.type === 'heading_open' && !t.level && first === last && t.markup.startsWith('#')) {
-      blocks.push({ kind: 'heading', first, last, level: t.markup.length, parts: parts(tokens[++i]) })
+    } else if (
+      t.type === 'heading_open' &&
+      !t.level &&
+      first === last &&
+      t.markup.startsWith('#')
+    ) {
+      blocks.push({
+        kind: 'heading',
+        first,
+        last,
+        level: t.markup.length,
+        parts: parts(tokens[++i]),
+      })
     } else if (t.type === 'inline' && tokens[i - 1]?.type === 'paragraph_open') {
       for (let row = first; row <= last; row++) {
         const line = lines[row]
-        if (!line.includes('$') && !line.includes('\\(')) continue
+        if (!line.includes('$') && !line.includes('\\(') && !line.includes('`')) continue
         for (const c of md.parseInline(line, {})[0].children ?? []) {
-          if (c.type !== 'inline_tex') continue
+          if ((c.type !== 'inline_tex' && c.type !== 'code_inline') || !c.meta) continue
           const { from, to } = c.meta as { from: number; to: number }
-          if (line.slice(from, to) === c.markup)
+          if (c.type === 'code_inline') {
+            if (line.startsWith(c.markup, from) && line.startsWith(c.markup, to - c.markup.length))
+              blocks.push({
+                kind: 'inlineCode',
+                first: row,
+                last: row,
+                from,
+                to,
+                ticks: c.markup.length,
+              })
+          } else if (line.slice(from, to) === c.markup)
             blocks.push({
               kind: 'math',
               first: row,

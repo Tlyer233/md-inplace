@@ -1,7 +1,7 @@
 {
   "name": "md-inplace",
   "displayName": "Markdown In Place",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "local",
   "description": "在 VS Code 原生文本编辑器中就地显示 Markdown 表格、公式和分隔线。光标或选区进入后编辑源码。",
   "license": "MIT",
@@ -32,6 +32,16 @@
     "configurationDefaults": {
       "[markdown]": {
         "editor.wordWrap": "off"
+      },
+      "editor.tokenColorCustomizations": {
+        "textMateRules": [
+          {
+            "scope": "punctuation.definition.table.markdown.md-inplace-tall",
+            "settings": {
+              "lineHeight": 2
+            }
+          }
+        ]
       }
     },
     "commands": [
@@ -64,6 +74,11 @@
           "default": true,
           "description": "显示 Markdown 分隔线。"
         },
+        "mdInplace.code": {
+          "type": "boolean",
+          "default": true,
+          "description": "在编辑器中显示代码块、语言标记和行内代码，光标进入时显示原文。"
+        },
         "mdInplace.headings": {
           "type": "boolean",
           "default": true,
@@ -79,7 +94,16 @@
           "group": "5_markdown@80"
         }
       ]
-    }
+    },
+    "grammars": [
+      {
+        "scopeName": "md-inplace.table.injection",
+        "path": "./syntaxes/table.tmLanguage.json",
+        "injectTo": [
+          "text.html.markdown"
+        ]
+      }
+    ]
   },
   "scripts": {
     "check": "tsc --noEmit",
