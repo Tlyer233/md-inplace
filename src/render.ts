@@ -1,5 +1,5 @@
 import { typeset } from './formula'
-import type { Block, Piece } from './markdown'
+import type { Block, Cell, Piece } from './markdown'
 
 export interface Options {
   size: number
@@ -17,6 +17,7 @@ export interface Tile {
   to: number
   svg: string
   width: number
+  height: number
   inline: boolean
 }
 const palettes = {
@@ -65,13 +66,25 @@ export function columns(s: string) {
   return width
 }
 
+// Mouse-wheel font zoom changes the live editor row height without changing
+// editor.fontSize or editor.lineHeight. Size both the image and its overlap
+// from the current row's CSS line height, including in split editors.
+export function attachmentSize(tile: Tile, line: string, lineHeight: number) {
+  const width = tile.width / lineHeight + 'lh'
+  const height = tile.height / lineHeight + 'lh'
+  const source = '-' + columns(line.slice(tile.from, tile.to)) + 'ch'
+  const overlap = tile.inline ? source : 'max(-' + width + ', ' + source + ')'
+  return { width, height, margin: '0 ' + overlap + ' 0 0' }
+}
+
 function formula(tex: string, display: boolean, size: number, limit: number, color: string) {
   const math = typeset(tex, display)
   if (!math) return
   const scale = Math.min(size / 1000, limit / math.height)
   const width = Math.ceil(math.width * scale),
     height = math.height * scale
-  if (width > 4096 || width < 1 || height < 1 || scale * 1000 < size * 0.52) return
+  // Display-style sums with limits can be three em tall even inside a cell.
+  if (width > 4096 || width < 1 || height < 1 || scale * 1000 < size / 3) return
   return {
     width,
     height,
@@ -105,20 +118,39 @@ function rich(
   for (const part of parts) {
     if (!part.text) continue
     const math =
-      part.style === 'math' && o.math && formula(part.text, false, size * 1.1, lineHeight - 2, c.ink)
+      part.style === 'math' &&
+      o.math &&
+      formula(part.text, false, size * 1.1, lineHeight - 2, c.ink)
     if (math) {
       svg +=
-        '<g transform="translate(' + x + ' ' + (lineHeight - math.height) / 2 + ')">' + math.svg + '</g>'
+        '<g transform="translate(' +
+        x +
+        ' ' +
+        (lineHeight - math.height) / 2 +
+        ')">' +
+        math.svg +
+        '</g>'
       x += math.width + 1
       continue
     }
-    const text = part.source ?? part.text
     const code = part.style === 'code'
+    const raw = part.source ?? part.text
+    const text = title && !x && !code ? raw.trimStart() : raw
+    if (!text) continue
+    // The half-width alternate removes the leading half-em built into CJK
+    // opening punctuation. Use the original glyph if a font lacks 'halt'.
+    const opener = title && !x && !code && /^[【（《「『〈〔［｛〖]/u.test(text)
+    const label = opener
+      ? `<tspan style="font-feature-settings:'halt'">${text[0]}</tspan>` + escape(text.slice(1))
+      : escape(text)
     const color = code ? c.code : part.style === 'break' ? c.muted : title ? c.title : c.ink
     const weight = bold || part.style === 'bold' ? 600 : 400
-    const font = code ? '"Sarasa Term SC",Menlo,monospace' : '"PingFang SC","Microsoft YaHei",sans-serif'
+    const font = code
+      ? '"Sarasa Term SC",Menlo,monospace'
+      : '"PingFang SC","Microsoft YaHei",sans-serif'
     const fontSize = code ? Math.round(size * 0.92) : size
-    const width = Math.max(1, Math.ceil(columns(text) * fontSize * (code ? 0.605 : 0.533)))
+    const cells = columns(text) - Number(opener)
+    const width = Math.max(1, Math.ceil(cells * fontSize * (code ? 0.605 : 0.533)))
     if (code) {
       svg +=
         '<rect x="' +
@@ -150,11 +182,42 @@ function rich(
       '" lengthAdjust="spacingAndGlyphs" fill="' +
       color +
       '" xml:space="preserve">' +
-      escape(text) +
+      label +
       '</text>'
     x += width + (code ? 4 : 0)
   }
   return { width: x, svg }
+}
+
+// Only an explicit break token can split a cell. Keep the source row, gutter,
+// and other cells at their original size, even if this cell has several lines.
+function cellContent(
+  cell: Cell,
+  o: Options,
+  height: number,
+  size: number,
+  header: boolean,
+): Fragment {
+  if (!cell.parts.some((part) => part.style === 'break'))
+    return rich(cell.parts, o, height, size, header)
+  const lines: Piece[][] = [[]]
+  for (const part of cell.parts) {
+    if (part.style === 'break') lines.push([])
+    else lines[lines.length - 1].push(part)
+  }
+  const step = height / lines.length
+  const natural = Math.max(step, size * 1.1)
+  const scale = step / natural
+  const rows = lines.map((line) => rich(line, o, natural, size, header))
+  const width = rows.reduce((w, row) => Math.max(w, row.width), 0)
+  const align = cell.align === 'left' ? 0 : cell.align === 'right' ? 1 : 0.5
+  const svg = rows
+    .map((row, i) => {
+      const x = (width - row.width) * align
+      return `<g transform="translate(${x} ${i * natural})">${row.svg}</g>`
+    })
+    .join('')
+  return { width: Math.ceil(width * scale), svg: `<g transform="scale(${scale})">${svg}</g>` }
 }
 
 export function render(block: Block, lines: string[], o: Options): Tile[] {
@@ -163,7 +226,7 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
   // Native inline image attachments align to the text baseline. A full
   // line-height box would push the surrounding paragraph below its neighbors.
   const size = Math.min(o.size, Math.floor(o.height * 0.8))
-  const h = block.from === undefined ? o.height : Math.round((o.height + size * 0.75) / 2)
+  const h = block.from === undefined ? o.height : Math.round(o.height * 0.62)
   const count = last - first + 1
   const tiles: Tile[] = []
   const draw = (line: number, w: number, body: string) => {
@@ -171,19 +234,10 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
       to = block.to ?? lines[line].length
     const width = Math.ceil(w)
     if (!body || width < 1 || width > 8192 || body.length > 290000) return
-    const svg =
-      '<svg xmlns="http://www.w3.org/2000/svg" width="' +
-      width +
-      '" height="' +
-      h +
-      '" viewBox="0 0 ' +
-      width +
-      ' ' +
-      h +
-      '">' +
-      body +
-      '</svg>'
-    tiles.push({ line, from, to, svg, width, inline: block.from !== undefined })
+    // Intrinsic width/height force Chromium's generated content to stay at
+    // its original size even when the surrounding attachment scales.
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${h}">${body}</svg>`
+    tiles.push({ line, from, to, svg, width, height: h, inline: block.from !== undefined })
   }
   if (block.kind === 'table' && o.tables) {
     if (count > 400 || count * block.rows[0].length > 2400) return []
@@ -192,7 +246,7 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
     const rowData = block.rows.map((row, i) => {
       const rh = i === 0 ? 2 * h : h
       const fragments = row.map((cell, j) => {
-        const fragment = rich(cell.parts, o, rh, size, i === 0)
+        const fragment = cellContent(cell, o, rh, size, i === 0)
         widths[j] = Math.max(widths[j], fragment.width + 2 * pad)
         return fragment
       })
@@ -203,7 +257,13 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
     rowData.forEach(({ rh, fragments }, i) => {
       let x = 0
       let body =
-        '<rect width="' + width + '" height="' + rh + '" fill="' + (i === 0 ? c.head : c.base) + '"/>'
+        '<rect width="' +
+        width +
+        '" height="' +
+        rh +
+        '" fill="' +
+        (i === 0 ? c.head : c.base) +
+        '"/>'
       let path = 'M.5 0V' + rh
       for (const [j, f] of fragments.entries()) {
         const alignment = block.rows[i][j].align
@@ -234,7 +294,7 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
       block.tex,
       block.display,
       size * (block.display ? 1.32 : 1.1),
-      available - 2,
+      block.display ? available - 2 : available,
       c.ink,
     )
     if (!m) return []
@@ -254,6 +314,7 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
   } else if (block.kind === 'rule' && o.rules) {
     draw(first, 640, '<path d="M0 ' + (Math.floor(h / 2) + 0.5) + 'H640" stroke="' + c.grid + '"/>')
   } else if (block.kind === 'heading' && o.headings) {
+    const bar = block.level <= 2 ? 3 : 2
     const f = rich(
       block.parts,
       o,
@@ -265,14 +326,14 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
     if (f.width)
       draw(
         first,
-        f.width + 16,
+        f.width + bar,
         '<rect x="0" y="3" width="' +
-          (block.level <= 2 ? 3 : 2) +
+          bar +
           '" height="' +
           (h - 6) +
           '" rx="1" fill="' +
           (block.level === 1 ? c.accent : c.grid) +
-          '"/><g transform="translate(11 0)">' +
+          `"/><g transform="translate(${bar} 0)">` +
           f.svg +
           '</g>',
       )

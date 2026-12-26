@@ -1,8 +1,16 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { parseDocument, active } = require('../.test/markdown.js')
-const { render, columns } = require('../.test/render.js')
-const opts = { size: 14, height: 21, dark: true, math: true, tables: true, headings: true, rules: true }
+const { render, columns, attachmentSize } = require('../.test/render.js')
+const opts = {
+  size: 14,
+  height: 21,
+  dark: true,
+  math: true,
+  tables: true,
+  headings: true,
+  rules: true,
+}
 const table = ['| 类别 | 取值 |', '| :--- | ---: |', '| 人 | `identity` |', '| 模型 | $J_i^+$ |']
 const example = [
   '# 标题',
@@ -64,7 +72,7 @@ test('data rows and split header preserve source height and geometry', () => {
   )
   assert.ok(
     t.every(
-      (r, i) => r.to === table[i].length && r.width === t[0].width && r.svg.includes('height="21"'),
+      (r, i) => r.to === table[i].length && r.width === t[0].width && r.height === opts.height,
     ),
   )
   assert.match(t[2].svg, /identity/)
@@ -85,9 +93,17 @@ test('dollar and bracket forms, multiple formulas and UTF-16 column offsets', ()
   assert.equal(columns('中文ab'), 6)
 })
 test('code fences, inline code, escaped dollars and currency are not formulas', () => {
-  const str = ['~~~md', ...example, '~~~', '', '    $x$', '', '`$y$`', 'price $10 or $20', '\\$z$'].join(
-    '\n',
-  )
+  const str = [
+    '~~~md',
+    ...example,
+    '~~~',
+    '',
+    '    $x$',
+    '',
+    '`$y$`',
+    'price $10 or $20',
+    '\\$z$',
+  ].join('\n')
   assert.deepEqual(parseDocument(str), [])
 })
 test('incomplete, unsafe and unsupported formulas keep their original text', () => {
@@ -125,4 +141,85 @@ test('each feature can be turned off, with no partial hiding', () => {
     0,
   )
   assert.equal(run(table.join('\n'), { math: false }).length, 4)
+})
+
+test('font-only zoom resizes every layer, including inline and multi-row math', () => {
+  const rendered = run(example.join('\n'))
+  assert.ok(rendered.some((t) => t.inline))
+  for (const t of rendered) {
+    // The outer SVG needs only a viewBox. Pixel dimensions on nested math
+    // glyphs are local SVG coordinates and scale with the outer image.
+    assert.ok(
+      t.svg.startsWith(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + t.width + ' ' + t.height + '">',
+      ),
+    )
+    const css = attachmentSize(t, example[t.line], opts.height)
+    assert.match(css.width, /^[.\d]+lh$/)
+    assert.match(css.height, /^[.\d]+lh$/)
+    assert.doesNotMatch(css.margin, /px/)
+    if (t.inline) {
+      assert.ok(parseFloat(css.height) < 1)
+      assert.equal(css.margin, '0 -5ch 0 0')
+    } else {
+      assert.equal(css.height, '1lh')
+      assert.ok(css.margin.includes('-' + css.width))
+    }
+    for (const h of [10, 18, 39, 57, 18]) {
+      const w = parseFloat(css.width) * h
+      assert.ok(Math.abs((w * t.height) / t.width - parseFloat(css.height) * h) < 1e-6)
+    }
+  }
+})
+test('all heading levels sit flush against their bar with compact opening punctuation', () => {
+  for (let level = 1; level <= 6; level++) {
+    const line = '#'.repeat(level) + ' 　　【一、符号】'
+    const [t] = run(line)
+    const bar = level <= 2 ? 3 : 2
+    assert.ok(t.svg.includes('width="' + bar + '"'))
+    assert.ok(t.svg.includes('translate(' + bar + ' 0)'))
+    assert.ok(t.svg.includes("font-feature-settings:'halt'"))
+    assert.ok(!t.svg.includes('　'))
+    assert.equal(t.to, line.length)
+  }
+  assert.doesNotMatch(run('# 1')[0].svg, /halt/)
+})
+test('a long table cell stays on one line and only explicit break tags stack', () => {
+  const content = '长内容 '.repeat(65).trim()
+  const lines = [
+    '| 甲 | 乙 |',
+    '|---|---:|',
+    '| ' + content + ' | A<br/>B<BR />C<br>D |',
+    '| `<br>` | $x$<br />$y$ |',
+  ]
+  const rows = run(lines.join('\n'))
+  assert.equal(rows.length, lines.length)
+  assert.ok(rows[2].svg.includes('>' + content + '</text>'))
+  assert.equal(rows[2].svg.match(/<text /g).length, 5)
+  assert.equal(rows[2].svg.match(/transform="scale\(/g).length, 1)
+  assert.doesNotMatch(rows[2].svg, /↵|&lt;br/i)
+  assert.match(rows[3].svg, /&lt;br&gt;/)
+  assert.equal(rows[3].svg.match(/data-mml-node="math"/g).length, 2)
+  assert.ok(rows.every((r) => r.height === opts.height && r.width === rows[0].width))
+})
+test('fenced code with long lines remains native text and Markdown defaults to no soft wrap', () => {
+  const manifest = require('../package.json')
+  assert.equal(manifest.contributes.configurationDefaults['[markdown]']['editor.wordWrap'], 'off')
+  const doc = ['~~~md', '# text', 'a $x$ <br/> '.repeat(180), ...table, '~~~'].join('\n')
+  assert.deepEqual(run(doc), [])
+})
+test('display-style limits fit a table cell at the default Mac line height', () => {
+  const lines = [
+    '| 名称 | 公式 |',
+    '|---|---|',
+    '| 加权错误率 | \\(\\displaystyle \\varepsilon_i= \\sum_{j=1}^n D_i(j)I(h_i(x_j)\\ne y_j)\\) |',
+    '| 最终分类器 | \\(\\displaystyle H(x)=\\operatorname{sign}\\!\\left(\\sum_{i=1}^T\\alpha_i h_i(x)\\right)\\) |',
+  ]
+  const rows = run(lines.join('\n'), { size: 12, height: 18 })
+  assert.equal(rows.length, 4)
+  for (const row of rows.slice(2)) {
+    assert.match(row.svg, /data-mml-node="math"/)
+    assert.doesNotMatch(row.svg, /displaystyle/)
+    assert.equal(row.height, 18)
+  }
 })

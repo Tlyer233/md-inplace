@@ -1,6 +1,6 @@
 import * as v from 'vscode'
 import { parseDocument, active, type Block } from './markdown'
-import { render, columns, type Options } from './render'
+import { render, attachmentSize, type Options } from './render'
 
 const { window: win, workspace: ws } = v
 interface Model {
@@ -57,20 +57,12 @@ function layerFor(block: Block, lines: string[], o: Options, key: string): Layer
     const contentIconPath = v.Uri.parse(
       'data:image/svg+xml;base64,' + Buffer.from(t.svg).toString('base64'),
     )
-    // The source is transparent but retains its layout. Align an attachment
-    // with its original row so Monaco still receives the real mouse clicks.
-    const cells = columns(lines[t.line].slice(t.from, t.to))
-    const margin = t.inline ? '-' + cells + 'ch' : 'max(-' + t.width + 'px, -' + cells + 'ch)'
     images.push({
       range: new v.Range(range.start, range.start),
       renderOptions: {
         before: {
           contentIconPath,
-          // SVG supplies its intrinsic dimensions. Explicit width/height
-          // would create an inline-block and move the line's text baseline.
-          width: t.inline ? undefined : t.width + 'px',
-          height: t.inline ? undefined : o.height + 'px',
-          margin: '0 ' + margin + ' 0 0',
+          ...attachmentSize(t, lines[t.line], o.height),
         },
       },
     })
