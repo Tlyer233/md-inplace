@@ -1,12 +1,22 @@
 import MarkdownIt from 'markdown-it'
 import displayGrammar from '../syntaxes/display.tmLanguage.json'
 export const inlineScope = 'markup.math.inline.md-inplace-tall'
+// Keep the grammar's TeX command boundaries in sync with the renderer.
+// A digit or underscore ends a command, as in \frac12 or \sum_i.
 const inlineRows = displayGrammar.patterns
   .filter((p) => p.name === inlineScope)
   .map((p) => new RegExp(p.match))
 export function hasTallInlineMath(line: string) {
   return inlineRows.some((test) => test.test(line))
 }
+const proseTokens = new Set([
+  'text',
+  'inline_tex',
+  'strong_open',
+  'strong_close',
+  'em_open',
+  'em_close',
+])
 type Token = ReturnType<typeof md.parse>[number]
 export interface Span {
   first: number
@@ -341,13 +351,16 @@ export function parseDocument(source: string): Block[] {
         const inline = md.parseInline(line, {})[0]
         const children = inline.children ?? []
         // Draw one shared baseline for tall formulas and accompanying text.
-        // Only group plain prose. Links, code and formatting retain their own
-        // source positions and normal independent cursor handling.
+        // Keep links and inline code independently editable.
         if (
-          children.every((c) => c.type === 'text' || c.type === 'inline_tex') &&
+          children.every((c) => proseTokens.has(c.type)) &&
           children.some((c) => c.type === 'inline_tex' && c.markup !== line.trim()) &&
           hasTallInlineMath(line)
         ) {
+          if (children.some((c) => c.type === 'strong_open' || c.type === 'em_open')) {
+            blocks.push({ kind: 'mathLine', first: row, last: row, parts: parts(inline) })
+            continue
+          }
           const pieces: Piece[] = []
           let pos = 0
           for (const c of children) {

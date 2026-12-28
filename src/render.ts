@@ -136,6 +136,7 @@ function formula(tex: string, display: boolean, size: number, limit: number, col
   return {
     width,
     height,
+    baseline: math.ascent * scale,
     svg:
       '<svg width="' +
       width +
@@ -164,28 +165,21 @@ function rich(
   const c = o.dark ? palettes.dark : palettes.light
   let svg = '',
     x = 0
+  const roomy = !title && lineHeight > size * 2
+  // Use the same TeX em for all expressions sharing the row. Fractions
+  // already use smaller script glyphs for the numerator and denominator.
+  const mathSize = size * (roomy ? (prose ? 1.3 : 1.22) : 1.1)
+  const textBaseline = lineHeight / 2 + size * 0.36
   for (const part of parts) {
     if (!part.text) continue
-    const roomy = !title && lineHeight > size * 2
     const math =
       part.style === 'math' &&
       o.math &&
-      formula(
-        part.text,
-        false,
-        size * (roomy ? 1.22 : 1.1),
-        lineHeight - (roomy ? size * 0.46 : 2),
-        c.ink,
-      )
+      formula(part.text, false, mathSize, lineHeight - (roomy ? size * 0.46 : 2), c.ink)
     if (math) {
-      svg +=
-        '<g transform="translate(' +
-        x +
-        ' ' +
-        (lineHeight - math.height) / 2 +
-        ')">' +
-        math.svg +
-        '</g>'
+      const free = lineHeight - math.height
+      const y = prose ? Math.max(1, Math.min(free - 1, textBaseline - math.baseline)) : free / 2
+      svg += `<g transform="translate(${x} ${y})">${math.svg}</g>`
       x += math.width + (roomy ? Math.round(size * 0.28) : 1)
       continue
     }

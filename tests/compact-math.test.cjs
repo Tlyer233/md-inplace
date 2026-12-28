@@ -187,3 +187,61 @@ for (const [i, tex] of expressions.entries()) {
     assert.doesNotMatch(t[0].svg, /data-mjx-error|<merror|<image|<script/)
   })
 }
+
+test('digits, subscripts and superscripts terminate TeX control words inside prose', () => {
+  for (const tex of [
+    '\\frac12v^2',
+    '\\frac1{2}u',
+    '\\frac{1}2',
+    '\\tfrac34',
+    '\\dfrac25',
+    '\\binom42',
+    '\\sum_{j=1}^3 j',
+    '\\prod_i a_i',
+    '\\int_0^1 x dx',
+    '\\sum^k_i i',
+  ]) {
+    for (const [left, right] of [
+      ['$', '$'],
+      ['\\(', '\\)'],
+    ]) {
+      const source = '结果 ' + left + tex + right + '。'
+      assert.equal(parseDocument(source)[0].kind, 'mathLine', source)
+      const [tile] = tiles(source)
+      assert.equal(tile.height, options.height * 2)
+      assert.match(tile.svg, /data-mml-node="math"/)
+    }
+  }
+})
+test('a compact fraction and a regular expression share the same TeX size and baseline', () => {
+  for (const source of [
+    '示例 $h(v)=\\frac12v^Tv$，约束 $g(v)=v-1$。',
+    '计算 $a+b$，再计算 $\\frac12v^2+\\sum_{j=1}^3j$。',
+    '**系数** $\\frac12$ 与 *变量* $x_i$。',
+  ]) {
+    const [row] = tiles(source)
+    const metrics = [
+      ...row.svg.matchAll(
+        /<g transform="translate\([\d.]+ ([\d.]+)\)"><svg width="[\d.]+" height="([\d.]+)" viewBox="0 ([-.\d]+) [\d.]+ ([\d.]+)"/g,
+      ),
+    ]
+    assert.equal(metrics.length, 2, source)
+    for (const [, y, height, minY, vbHeight] of metrics) {
+      const scale = Number(height) / Number(vbHeight)
+      assert.ok(Math.abs(1000 * scale - options.size * 1.3) < 1e-6)
+      assert.ok(
+        Math.abs(Number(y) - Number(minY) * scale - (row.height / 2 + options.size * 0.36)) < 1e-6,
+      )
+      assert.ok(Number(y) >= 1 && Number(y) + Number(height) <= row.height - 1)
+    }
+  }
+  assert.equal(tiles('系数 $\\frac12v$')[0].svg, tiles('系数 $\\frac{1}{2}v$')[0].svg)
+})
+test('a longer command name, code or a plain variable does not trigger extra height', () => {
+  for (const name of ['fraction', 'summary', 'product', 'integral', 'boxedValue', 'x_i']) {
+    assert.equal(parseDocument('text $\\' + name + '$')[0].kind, 'math')
+  }
+  assert.equal(parseDocument('text \x60$\\frac12v$\x60')[0].kind, 'inlineCode')
+  assert.equal(parseDocument('text $x_i$')[0].kind, 'math')
+  assert.equal(tiles('~~~tex\n$\\frac12v$\n~~~').length, 0)
+})

@@ -65,6 +65,7 @@ interface Formula {
   box: string
   width: number
   height: number
+  ascent: number
   paths: string
 }
 const cache = new Map<string, Formula | null>()
@@ -89,7 +90,7 @@ export function typeset(tex: string, display: boolean) {
     const svg = adaptor.firstChild(node)
     if (svg && 'attributes' in svg) {
       const box = adaptor.getAttribute(svg, 'viewBox')
-      const [, , width, height] = box.split(' ').map(Number)
+      const [, top, width, height] = box.split(' ').map(Number)
       const paths = adaptor.innerHTML(svg)
       if (
         width > 0 &&
@@ -99,7 +100,7 @@ export function typeset(tex: string, display: boolean) {
           paths,
         )
       )
-        result = { box, width, height, paths }
+        result = { box, width, height, ascent: -top, paths }
     }
   } catch {
     /* Invalid or incomplete TeX stays editable. */
