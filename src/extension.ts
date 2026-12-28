@@ -22,7 +22,8 @@ const rendered = new WeakMap<Block, { key: string; layer: Layer }>()
 const displayed = new WeakMap<v.TextEditor, Layer[]>()
 const timers = new Map<v.TextDocument, NodeJS.Timeout>()
 
-function options(doc: v.TextDocument): Options {
+function options(ed: v.TextEditor): Options {
+  const doc = ed.document
   const cfg = ws.getConfiguration('mdInplace', doc)
   const editor = ws.getConfiguration('editor', doc)
   const size = editor.get<number>('fontSize', 14)
@@ -43,6 +44,7 @@ function options(doc: v.TextDocument): Options {
   return {
     size,
     height,
+    tabSize: typeof ed.options.tabSize === 'number' ? ed.options.tabSize : 4,
     dark,
     tables: cfg.get('tables', true),
     math: cfg.get('math', true),
@@ -108,16 +110,17 @@ function layerFor(block: Block, lines: string[], o: Options, key: string): Layer
   for (const t of tiles) {
     const range = new v.Range(t.line, t.from, t.line, t.to)
     if (!range.isEmpty) ranges.push(range)
-    const contentIconPath = v.Uri.parse(
-      'data:image/svg+xml;base64,' + Buffer.from(t.svg).toString('base64'),
-    )
+    const image = (svg: string, expanded = false) => ({
+      contentIconPath: v.Uri.parse(
+        'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64'),
+      ),
+      ...attachmentSize(t, lines[t.line], o.height, o.size, expanded),
+    })
     images.push({
       range: new v.Range(range.start, range.start),
       renderOptions: {
-        before: {
-          contentIconPath,
-          ...attachmentSize(t, lines[t.line], o.height),
-        },
+        before: image(t.svg),
+        after: t.alternate ? image(t.alternate, true) : undefined,
       },
     })
   }
@@ -208,7 +211,7 @@ export function activate(context: v.ExtensionContext) {
     if (timers.has(doc)) return
     try {
       const model = modelFor(doc)
-      const cfg = options(doc)
+      const cfg = options(ed)
       const key = JSON.stringify(cfg)
       const layers: Layer[] = []
       for (const block of model.blocks) {
@@ -250,6 +253,7 @@ export function activate(context: v.ExtensionContext) {
       await config.update('enabled', !config.get('enabled', true), target)
     }),
     win.onDidChangeTextEditorSelection((e) => update(e.textEditor)),
+    win.onDidChangeTextEditorOptions((e) => update(e.textEditor)),
     win.onDidChangeVisibleTextEditors(refresh),
     win.onDidChangeTextEditorVisibleRanges((e) => update(e.textEditor)),
     win.onDidChangeActiveColorTheme(refresh),

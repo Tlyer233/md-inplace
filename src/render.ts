@@ -1,5 +1,5 @@
 import { typeset } from './formula'
-import type { Block, Cell, Piece } from './markdown'
+import { hasTallInlineMath, quotePrefix, type Block, type Cell, type Piece } from './markdown'
 import grammar from '../syntaxes/table.tmLanguage.json'
 import displayGrammar from '../syntaxes/display.tmLanguage.json'
 
@@ -24,6 +24,7 @@ export interface Options {
   tallCells: boolean
   tallDisplay: boolean
   tallInline: boolean
+  tabSize?: number
 }
 export interface Tile {
   // The range follows the source text, even if the drawing is narrower.
@@ -34,6 +35,8 @@ export interface Tile {
   width: number
   height: number
   inline: boolean
+  indent?: number
+  alternate?: string
 }
 const palettes = {
   dark: {
@@ -65,13 +68,13 @@ const escape = (s: string) =>
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
-export function columns(s: string) {
+export function columns(s: string, tabSize = 4) {
   let width = 0
   for (const ch of s) {
     if (/[\p{Mark}\u200d]/u.test(ch)) continue
     width +=
       ch === '\t'
-        ? 4
+        ? tabSize - (width % tabSize)
         : /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3ffff}]/u.test(
               ch,
             )
@@ -84,15 +87,41 @@ export function columns(s: string) {
 // Mouse-wheel font zoom changes the live editor row height without changing
 // editor.fontSize or editor.lineHeight. Size both the image and its overlap
 // from the current row's CSS line height, including in split editors.
-export function attachmentSize(tile: Tile, line: string, lineHeight: number) {
+export function attachmentSize(
+  tile: Tile,
+  line: string,
+  lineHeight: number,
+  fontSize?: number,
+  expanded = false,
+) {
   // A table row with a tall expression has its own, larger 1lh. Divide by
   // the row's logical height so every row still has the same column widths.
   const unit = tile.inline ? lineHeight : tile.height
-  const width = tile.width / unit + 'lh'
-  const height = tile.height / unit + 'lh'
+  let width = tile.width / (expanded ? 2 * unit : unit) + 'lh'
+  let height = tile.height / unit + 'lh'
+  // After a file replacement Monaco can retain a previous formula's double
+  // height on an ordinary row. Compare live lh to em so font zoom cancels
+  // out. Above the midpoint the taller drawing takes over at the same x.
+  if (tile.alternate && fontSize) {
+    const midpoint = (1.5 * lineHeight) / fontSize + 'em'
+    const delta = expanded ? '1lh - ' + midpoint : midpoint + ' - 1lh'
+    // Saturate at the maximum supported tile width for a one-pixel delta.
+    const fit = (max: string) => `clamp(0px, (${delta}) * 8192, ${max})`
+    width = fit(width)
+    height = fit(height)
+  }
   const source = '-' + columns(line.slice(tile.from, tile.to)) + 'ch'
-  const overlap = tile.inline ? source : 'max(-' + width + ', ' + source + ')'
-  return { width, height, margin: '0 ' + overlap + ' 0 0' }
+  // Use the editor's character width for the list prefix, independently of
+  // each row's line height. Cancel its advance along with the image width.
+  const left = !expanded && tile.indent ? tile.indent + 'ch' : '0'
+  const extent =
+    tile.alternate && fontSize
+      ? 'calc(-1 * ' + width + ')'
+      : tile.indent
+        ? 'calc(-' + width + ' - ' + left + ')'
+        : '-' + width
+  const overlap = tile.inline ? source : 'max(' + extent + ', ' + source + ')'
+  return { width, height, margin: '0 ' + overlap + ' 0 ' + left }
 }
 
 function formula(tex: string, display: boolean, size: number, limit: number, color: string) {
@@ -269,30 +298,49 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
       ? o.height
       : Math.round(o.height * 0.62)
   const count = last - first + 1
+  const indent =
+    block.kind === 'table' && block.alignPrefix ? columns(block.alignPrefix, o.tabSize) : 0
   const tiles: Tile[] = []
-  const draw = (line: number, w: number, body: string, height = h) => {
-    const from = block.from ?? 0,
+  const draw = (line: number, w: number, body: string, height = h, extra?: string) => {
+    // Leave any explicit quote marker visible. Only add the distance still
+    // needed to reach the previous item's text column.
+    const quote = block.kind === 'table' ? (quotePrefix.exec(lines[line])?.[0].trimEnd() ?? '') : ''
+    const from = block.from ?? quote.length,
       to = block.to ?? lines[line].length
     const width = Math.ceil(w)
     if (!body || width < 1 || width > 8192 || body.length > 290000) return
     // Intrinsic width/height force Chromium's generated content to stay at
     // its original size even when the surrounding attachment scales.
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">${body}</svg>`
-    tiles.push({ line, from, to, svg, width, height, inline: block.from !== undefined })
+    const alternate = extra
+      ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height * 2}">${extra}</svg>`
+      : undefined
+    tiles.push({
+      line,
+      from,
+      to,
+      svg,
+      width,
+      height,
+      inline: block.from !== undefined,
+      indent: Math.max(0, indent - columns(quote, o.tabSize)),
+      alternate,
+    })
   }
   if (block.kind === 'table' && o.tables) {
     if (count > 400 || count * block.rows[0].length > 2400) return []
     const pad = Math.round(size * 0.9)
-    // Mirror the leading-pipe table scope in VS Code's Markdown grammar.
-    let nativeTable = false
-    const tallRows = lines.slice(first, last + 1).map((text) => {
-      if (nativeTable && text.startsWith('|')) return tallRow.test(text)
-      nativeTable = o.tallCells && /^\|[^|].+\|\s*$/.test(text)
-      return false
-    })
+    // Indented rows can be scoped as list continuations by the editor.
+    // Match the same physical lines as the TextMate rule, including headers.
+    const rowHeight = (n: number) => {
+      const line = lines[n]
+      const tall = tallRow.test(line) ? o.tallCells : o.tallInline && hasTallInlineMath(line)
+      return tall ? 2 * h : h
+    }
+    const header = rowHeight(first)
     const widths = block.rows[0].map(() => size * 2)
     const rowData = block.rows.map((row, i) => {
-      const rh = i === 0 || tallRows[i + 1] ? 2 * h : h
+      const rh = i === 0 ? header + h : rowHeight(first + i + 1)
       const fragments = row.map((cell, j) => {
         const fragment = cellContent(cell, o, rh, size, i === 0)
         widths[j] = Math.max(widths[j], fragment.width + 2 * pad)
@@ -304,15 +352,8 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
     if (width > 8192) return []
     rowData.forEach(({ rh, fragments }, i) => {
       let x = 0
-      let body =
-        '<rect width="' +
-        width +
-        '" height="' +
-        rh +
-        '" fill="' +
-        (i === 0 ? c.head : c.base) +
-        '"/>'
-      let path = 'M.5 0V' + rh
+      let content = ''
+      const edges = [0.5]
       for (const [j, f] of fragments.entries()) {
         const alignment = block.rows[i][j].align
         const left =
@@ -321,19 +362,25 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
             : alignment === 'center'
               ? (widths[j] - f.width) / 2
               : pad
-        body += '<g transform="translate(' + (x + left) + ' 0)">' + f.svg + '</g>'
+        content += '<g transform="translate(' + (x + left) + ' 0)">' + f.svg + '</g>'
         x += widths[j]
-        path += ' M' + (x + 0.5) + ' 0V' + rh
+        edges.push(x + 0.5)
       }
-      if (i === 0) path += ' M0 .5H' + width
-      path += ' M0 ' + (rh - 0.5) + 'H' + width
-      body += '<path d="' + path + '" stroke="' + c.grid + '" fill="none"/>'
+      const paint = (height: number, offset = 0) => {
+        const grid =
+          edges.map((x) => `M${x} 0V${height}`).join(' ') +
+          (i === 0 ? ` M0 .5H${width}` : '') +
+          ` M0 ${height - 0.5}H${width}`
+        return `<rect width="${width}" height="${height}" fill="${i === 0 ? c.head : c.base}"/><g transform="translate(0 ${offset})">${content}</g><path d="${grid}" stroke="${c.grid}" fill="none"/>`
+      }
+      const body = paint(rh)
       // The Markdown delimiter is a real editor row. Share it with the
       // header so every data row and Line Note stays on its original line.
       if (i === 0) {
-        draw(first, width, body)
-        draw(first + 1, width, '<g transform="translate(0 -' + h + ')">' + body + '</g>')
-      } else draw(first + i + 1, width, body, rh)
+        const clip = (svg: string) => `<g transform="translate(0 -${header})">${svg}</g>`
+        draw(first, width, body, header, header === h ? paint(rh + h, h) : undefined)
+        draw(first + 1, width, clip(body), h, clip(paint(rh + h)))
+      } else draw(first + i + 1, width, body, rh, rh === h ? paint(2 * h, h / 2) : undefined)
     })
   } else if (block.kind === 'mathLine' && o.math) {
     const height = o.height * (o.tallInline ? 2 : 1)

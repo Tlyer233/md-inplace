@@ -4,6 +4,9 @@ export const inlineScope = 'markup.math.inline.md-inplace-tall'
 const inlineRows = displayGrammar.patterns
   .filter((p) => p.name === inlineScope)
   .map((p) => new RegExp(p.match))
+export function hasTallInlineMath(line: string) {
+  return inlineRows.some((test) => test.test(line))
+}
 type Token = ReturnType<typeof md.parse>[number]
 export interface Span {
   first: number
@@ -22,7 +25,7 @@ export interface Cell {
 }
 export type Block = Span &
   (
-    | { kind: 'table'; rows: Cell[][] }
+    | { kind: 'table'; rows: Cell[][]; alignPrefix: string }
     | { kind: 'math'; tex: string; display: boolean }
     | { kind: 'mathLine'; parts: Piece[] }
     | { kind: 'heading'; level: number; parts: Piece[] }
@@ -49,11 +52,33 @@ export function active(block: Span, selections: readonly Selection[]) {
 }
 const md = new MarkdownIt({ html: false, linkify: false, typographer: false })
 
-// Stop markdown-it's table reader *before* it pads plain paragraphs with
-// empty cells. The next block is then parsed normally, at its real line.
 const tableRules = new MarkdownIt('zero').block.ruler
 tableRules.enableOnly(['table'])
 const [startsTable] = tableRules.getRules('')
+// Raw marker text keeps tab stops and multi-digit numbering intact.
+const markers = /^[ \t]*(?:>[ \t]*|(?:\d{1,9}[.)]|[-+*])(?:[ \t]+|$))+/
+export const quotePrefix = /^[ \t>]*>[ \t]*/
+
+// A flush-left header can be mistaken for a lazy continuation of a list
+// or quote. Probe at the header's own indent so the container can end there.
+// The real table rule still checks the header and delimiter, and owns all
+// source positions. No blank lines are inserted.
+md.block.ruler.before(
+  'table',
+  'container_table_boundary',
+  (s, line, end, silent) => {
+    if (!silent || s.sCount[line] < 0) return false
+    const leavesList =
+      s.parentType === 'paragraph' && s.listIndent >= 0 && s.sCount[line] < s.blkIndent
+    if (!leavesList && s.parentType !== 'blockquote') return false
+    const probe = Object.create(s) as typeof s
+    probe.blkIndent = s.sCount[line]
+    return startsTable(probe, line, end, true)
+  },
+  { alt: ['paragraph', 'blockquote'] },
+)
+
+// Stop markdown-it's table reader before it pads plain paragraphs with empty cells.
 md.block.ruler.before(
   'table',
   'compact_table_end',
@@ -217,7 +242,7 @@ function table(
   if (rows.length !== last - first || !rows[0]?.length || rows[0].length > 32) return
   // markdown-it discards surplus cells. Never hide user content in a ragged row.
   for (let i = first; i <= last; i++) {
-    const line = lines[i].trim()
+    const line = lines[i].replace(quotePrefix, '').trim()
     const pipes = line.match(/(?<!\\)\|/g)?.length ?? 0
     if (pipes + 1 - Number(line.startsWith('|')) - Number(line.endsWith('|')) > rows[0].length)
       return
@@ -235,14 +260,39 @@ export function parseDocument(source: string): Block[] {
     const first = lines.slice(1, end).find((l) => l.trim() && !l.trim().startsWith('#'))
     if (end > 0 && first && /^[^|:]+:\s*/.test(first)) front = end
   }
+  let lastItem = -1
+  let prefix = ''
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]
     if (!t.map || t.map[0] <= front) continue
     const first = t.map[0],
       last = t.map[1] - 1
-    if (t.type === 'table_open' && !t.level) {
+    // Check actual item starts as well as the last line of prose: later
+    // numbers can be lazy continuations and a quote can span many lines.
+    if (
+      t.type === 'list_item_open' ||
+      (t.type === 'inline' && ['paragraph_open', 'heading_open'].includes(tokens[i - 1]?.type))
+    ) {
+      const row = t.type === 'list_item_open' ? first : last
+      const marker = markers.exec(lines[row])
+      if (marker && (lines[row].slice(marker[0].length).trim() || t.type === 'list_item_open')) {
+        lastItem = row
+        prefix = marker[0]
+      }
+    }
+    if (t.type === 'table_open' && lastItem !== first) {
       const rows = table(tokens, i, lines, first, last)
-      if (rows) blocks.push({ kind: 'table', first, last, rows })
+      if (rows)
+        blocks.push({
+          kind: 'table',
+          first,
+          last,
+          rows,
+          alignPrefix:
+            lastItem >= 0 && lastItem === first - 1
+              ? prefix
+              : (quotePrefix.exec(lines[first])?.[0] ?? ''),
+        })
     } else if (t.type === 'display_tex' && !t.level) {
       blocks.push({ kind: 'math', display: true, first, last, tex: t.content })
     } else if (t.type === 'fence') {
@@ -296,7 +346,7 @@ export function parseDocument(source: string): Block[] {
         if (
           children.every((c) => c.type === 'text' || c.type === 'inline_tex') &&
           children.some((c) => c.type === 'inline_tex' && c.markup !== line.trim()) &&
-          inlineRows.some((test) => test.test(line))
+          hasTallInlineMath(line)
         ) {
           const pieces: Piece[] = []
           let pos = 0
