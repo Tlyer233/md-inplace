@@ -1,5 +1,5 @@
 import { typeset } from './formula'
-import { hasTallInlineMath, quotePrefix, type Block, type Cell, type Piece } from './markdown'
+import { hasTallInlineMath, type Block, type Cell, type Piece } from './markdown'
 import grammar from '../syntaxes/table.tmLanguage.json'
 
 // Use the very same rule as the TextMate injection. A mismatch would make
@@ -18,7 +18,6 @@ export interface Options {
   code: boolean
   tallCells: boolean
   tallInline: boolean
-  tabSize?: number
 }
 export interface Tile {
   // The range follows the source text, even if the drawing is narrower.
@@ -29,7 +28,6 @@ export interface Tile {
   width: number
   height: number
   inline: boolean
-  indent?: number
   alternate?: string
 }
 const palettes = {
@@ -118,18 +116,13 @@ export function attachmentSize(
     }
   }
   const source = '-' + cells + 'ch'
-  // Use the editor's character width for the list prefix, independently of
-  // each row's line height. Cancel its advance along with the image width.
-  const left = !expanded && tile.indent ? tile.indent + 'ch' : '0'
-  const extent =
-    tile.alternate && fontSize
-      ? 'calc(-1 * ' + width + ')'
-      : tile.indent
-        ? 'calc(-' + width + ' - ' + left + ')'
-        : '-' + width
+  const extent = tile.alternate && fontSize ? 'calc(-1 * ' + width + ')' : '-' + width
   const overlap = 'max(' + extent + ', ' + source + ')'
-  return { width, height, margin: '0 ' + overlap + ' 0 ' + left }
+  return { width, height, margin: '0 ' + overlap + ' 0 0' }
 }
+
+// Use the same TeX em for tall formulas in text and table cells.
+const tallMathScale = 1.22
 
 function formula(
   tex: string,
@@ -179,7 +172,7 @@ function rich(
   let svg = '',
     x = 0
   const roomy = !title && lineHeight > size * 2
-  const mathSize = size * (roomy ? 1.22 : 1.1)
+  const mathSize = size * (roomy ? tallMathScale : 1.1)
   for (const part of parts) {
     if (!part.text) continue
     const math =
@@ -290,14 +283,10 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
     block.kind === 'math' && !block.display && o.tallInline && hasTallInlineMath(lines[first])
   const h = tall ? 2 * o.height : o.height
   const count = last - first + 1
-  const indent =
-    block.kind === 'table' && block.alignPrefix ? columns(block.alignPrefix, o.tabSize) : 0
   const tiles: Tile[] = []
   const draw = (line: number, w: number, body: string, height = h, extra?: string) => {
-    // Leave any explicit quote marker visible. Only add the distance still
-    // needed to reach the previous item's text column.
-    const quote = block.kind === 'table' ? (quotePrefix.exec(lines[line])?.[0].trimEnd() ?? '') : ''
-    const from = block.from ?? quote.length,
+    // Tables replace the entire physical row, including container markers.
+    const from = block.from ?? 0,
       to = block.to ?? lines[line].length
     const width = Math.ceil(w)
     if (!body || width < 1 || width > 8192 || body.length > 290000) return
@@ -315,7 +304,6 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
       width,
       height,
       inline: block.from !== undefined,
-      indent: Math.max(0, indent - columns(quote, o.tabSize)),
       alternate,
     })
   }
@@ -382,7 +370,7 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
       block.display,
       // MathJax capitals occupy about 0.68em. At 1.2x they sit just
       // below the height of adjacent CJK text.
-      size * (tall ? 1.3 : 1.2),
+      size * (tall ? tallMathScale : 1.2),
       available - (block.display ? Math.round(size * 0.55) : tall ? size * 0.46 : 2),
       c.ink,
       !block.display,

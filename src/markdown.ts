@@ -1,8 +1,8 @@
 import MarkdownIt from 'markdown-it'
 import displayGrammar from '../syntaxes/display.tmLanguage.json'
 export const inlineScope = 'markup.math.inline.md-inplace-tall'
-// Keep the grammar's TeX command boundaries in sync with the renderer.
-// A digit or underscore ends a command, as in \frac12 or \sum_i.
+// The grammar can begin at the preceding character in prose, or right
+// at '$' after TextMate has consumed a list marker or quote and its space.
 const inlineRows = displayGrammar.patterns
   .filter((p) => p.name === inlineScope)
   .map((p) => new RegExp(p.match))
@@ -27,7 +27,7 @@ export interface Cell {
 }
 export type Block = Span &
   (
-    | { kind: 'table'; rows: Cell[][]; alignPrefix: string }
+    | { kind: 'table'; rows: Cell[][] }
     | { kind: 'math'; tex: string; display: boolean }
     | { kind: 'heading'; level: number; parts: Piece[] }
     | { kind: 'rule' }
@@ -60,9 +60,10 @@ const md = new MarkdownIt({ html: false, linkify: false, typographer: false })
 const tableRules = new MarkdownIt('zero').block.ruler
 tableRules.enableOnly(['table'])
 const [startsTable] = tableRules.getRules('')
-// Raw marker text keeps tab stops and multi-digit numbering intact.
-const markers = /^[ \t]*(?:>[ \t]*|(?:\d{1,9}[.)]|[-+*])(?:[ \t]+|$))+/
-export const quotePrefix = /^[ \t>]*>[ \t]*/
+// markdown-it strips container markers before parsing the header, so
+// skip them when counting source columns too (e.g. "- | A | B |").
+const headerPrefix = /^[ \t]*(?:>[ \t]*|(?:\d{1,9}[.)]|[-+*])[ \t]+)+/
+const quotePrefix = /^[ \t>]*>[ \t]*/
 
 // A flush-left header can be mistaken for a lazy continuation of a list
 // or quote. Probe at the header's own indent so the container can end there.
@@ -244,7 +245,7 @@ function table(
   if (rows.length !== last - first || !rows[0]?.length || rows[0].length > 32) return
   // markdown-it discards surplus cells. Never hide user content in a ragged row.
   for (let i = first; i <= last; i++) {
-    const line = lines[i].replace(quotePrefix, '').trim()
+    const line = lines[i].replace(i === first ? headerPrefix : quotePrefix, '').trim()
     const pipes = line.match(/(?<!\\)\|/g)?.length ?? 0
     if (pipes + 1 - Number(line.startsWith('|')) - Number(line.endsWith('|')) > rows[0].length)
       return
@@ -262,39 +263,14 @@ export function parseDocument(source: string): Block[] {
     const first = lines.slice(1, end).find((l) => l.trim() && !l.trim().startsWith('#'))
     if (end > 0 && first && /^[^|:]+:\s*/.test(first)) front = end
   }
-  let lastItem = -1
-  let prefix = ''
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]
     if (!t.map || t.map[0] <= front) continue
     const first = t.map[0],
       last = t.map[1] - 1
-    // Check actual item starts as well as the last line of prose: later
-    // numbers can be lazy continuations and a quote can span many lines.
-    if (
-      t.type === 'list_item_open' ||
-      (t.type === 'inline' && ['paragraph_open', 'heading_open'].includes(tokens[i - 1]?.type))
-    ) {
-      const row = t.type === 'list_item_open' ? first : last
-      const marker = markers.exec(lines[row])
-      if (marker && (lines[row].slice(marker[0].length).trim() || t.type === 'list_item_open')) {
-        lastItem = row
-        prefix = marker[0]
-      }
-    }
-    if (t.type === 'table_open' && lastItem !== first) {
+    if (t.type === 'table_open') {
       const rows = table(tokens, i, lines, first, last)
-      if (rows)
-        blocks.push({
-          kind: 'table',
-          first,
-          last,
-          rows,
-          alignPrefix:
-            lastItem >= 0 && lastItem === first - 1
-              ? prefix
-              : (quotePrefix.exec(lines[first])?.[0] ?? ''),
-        })
+      if (rows) blocks.push({ kind: 'table', first, last, rows })
     } else if (t.type === 'display_tex' && !t.level) {
       blocks.push({ kind: 'math', display: true, first, last, tex: t.content })
     } else if (t.type === 'fence') {

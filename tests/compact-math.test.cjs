@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { parseDocument, active } = require('../.test/markdown.js')
+const { parseDocument, active, inlineScope } = require('../.test/markdown.js')
 const { render, attachmentSize } = require('../.test/render.js')
 const options = {
   size: 12,
@@ -240,7 +240,7 @@ test('a compact fraction and a regular expression share the same TeX size and ba
     const metrics = rows.flatMap(formulaMetrics)
     assert.equal(metrics.length, 2, source)
     for (const { em, baseline, y, height } of metrics) {
-      assert.ok(Math.abs(em - options.size * 1.3) < 1e-6)
+      assert.ok(Math.abs(em - options.size * 1.22) < 1e-6)
       assert.ok(Math.abs(baseline - (row.height / 2 + options.size * 0.36)) < 1e-6)
       assert.ok(y >= 1 && y + height <= row.height - 1)
     }
@@ -261,7 +261,7 @@ test('adjacent standalone fractions share the same height with every delimiter',
   for (const [i, t] of rows.entries()) {
     assert.equal(t.to, lines[i].length)
     assert.equal(attachmentSize(t, lines[i], 18).height, '1lh')
-    assert.ok(Math.abs(formulaMetrics(t)[0].em - 1.3 * options.size) < 1e-6)
+    assert.ok(Math.abs(formulaMetrics(t)[0].em - 1.22 * options.size) < 1e-6)
   }
   const compact = tiles(lines.join('\n'), { ...options, tallInline: false })
   assert.ok(compact.every((t) => t.height === 18 && formulaMetrics(t)[0].height <= 16))
@@ -285,7 +285,7 @@ test('a tall boxed factor keeps the same baseline and outer scale as a simple fa
     for (const row of rows) {
       const [m] = formulaMetrics(row)
       assert.equal(row.height, 3 * size)
-      assert.ok(Math.abs(m.em - size * 1.3) < 1e-6)
+      assert.ok(Math.abs(m.em - size * 1.22) < 1e-6)
       assert.ok(Math.abs(m.baseline - (row.height / 2 + size * 0.36)) < 1e-6)
       assert.ok(m.height <= size * 2.1)
       assert.match(row.svg, /data-mml-node="menclose"/)
@@ -439,6 +439,41 @@ test('compact fractions cover aligned rows, cases and the result outside the bra
   const simple = (cmd) => '$$\n' + cmd + '{A(x)}{B(x)}\n$$'
   const height = (cmd) => formulaMetrics(tiles(simple(cmd))[0])[0].height
   assert.ok(height('\\dfrac') > height('\\tfrac'))
+})
+test('height rules can start at the dollar after the Markdown tokenizer consumed the marker', () => {
+  const rules = require('../syntaxes/display.tmLanguage.json')
+    .patterns.filter((p) => p.name === inlineScope)
+    .map((p) => new RegExp(p.match, 'y'))
+  function matches(prefix, body) {
+    return rules.some((re) => {
+      re.lastIndex = prefix.length
+      return re.test(prefix + body)
+    })
+  }
+  for (const prefix of ['* ', '- ', '+ ', '1. ', '12) ', '   * ', '-\t', '> ', '>', '> > - ']) {
+    for (const body of ['$\\frac12$', '$$\\frac{1}{2}$$', '$a=\\sum_i x_i$']) {
+      assert.ok(matches(prefix, body), prefix + body)
+    }
+    assert.ok(!matches(prefix, '$a\\times b$'))
+  }
+  assert.ok(!matches('\\', '$\\frac12$'))
+  assert.ok(!matches('\x60', '$\\frac12$'))
+})
+test('the same formula has the same rendered em in prose, list items, quotes and tables', () => {
+  const expr = '$e=\\frac{1}{8}+\\frac{1}{8}=\\frac{1}{4}$'
+  const table = '|a|b|\n|---|---|\n|x|' + expr + '|'
+  for (const size of [10, 12, 20]) {
+    const opt = { ...options, size, height: size * 1.5 }
+    const [ref] = formulaMetrics(tiles(table, opt)[2])
+    for (const prefix of ['正文 ', '* ', '1. ', '- ', '> ', '> 1. ', '  + ']) {
+      const [tile] = tiles(prefix + expr, opt)
+      assert.equal(tile.height, 2 * opt.height)
+      const [m] = formulaMetrics(tile)
+      assert.equal(m.em, ref.em)
+      assert.equal(m.height, ref.height)
+      assert.equal(attachmentSize(tile, prefix + expr, opt.height, size).height, '1lh')
+    }
+  }
 })
 test('a longer command name, code or a plain variable does not trigger extra height', () => {
   for (const name of ['fraction', 'summary', 'product', 'integral', 'boxedValue', 'x_i']) {

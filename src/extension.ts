@@ -44,7 +44,6 @@ function options(ed: v.TextEditor): Options {
   return {
     size,
     height,
-    tabSize: typeof ed.options.tabSize === 'number' ? ed.options.tabSize : 4,
     dark,
     tables: cfg.get('tables', true),
     math: cfg.get('math', true),

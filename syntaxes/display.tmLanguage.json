@@ -44,7 +44,7 @@
     },
     {
       "name": "markup.math.inline.md-inplace-tall",
-      "match": "(?:^|[^\\\\$\\x60])(\\$\\$)([^$\\n]*?\\\\(?:box(?:ed)?|fbox|bbox|[cdt]?frac|[dt]?binom|sum|prod|(?:i+|o)nt|begin|overset|underset|overbrace|underbrace|displaystyle|substack|stackrel|limits)(?![a-zA-Z])[^$\\n]*)(\\$\\$)",
+      "match": "(?:^|[^\\\\$\\x60]|(?<=[ \\t>]))(\\$\\$)([^$\\n]*?\\\\(?:box(?:ed)?|fbox|bbox|[cdt]?frac|[dt]?binom|sum|prod|(?:i+|o)nt|begin|overset|underset|overbrace|underbrace|displaystyle|substack|stackrel|limits)(?![a-zA-Z])[^$\\n]*)(\\$\\$)",
       "captures": {
         "1": {
           "name": "punctuation.definition.math.begin.markdown"
@@ -64,7 +64,7 @@
     },
     {
       "name": "markup.math.inline.md-inplace-tall",
-      "match": "(?:^|[^\\\\$\\x60])(\\$)([^$\\n]*?\\\\(?:box(?:ed)?|fbox|bbox|[cdt]?frac|[dt]?binom|sum|prod|(?:i+|o)nt|begin|overset|underset|overbrace|underbrace|displaystyle|substack|stackrel|limits)(?![a-zA-Z])[^$\\n]*)(\\$)",
+      "match": "(?:^|[^\\\\$\\x60]|(?<=[ \\t>]))(\\$)([^$\\n]*?\\\\(?:box(?:ed)?|fbox|bbox|[cdt]?frac|[dt]?binom|sum|prod|(?:i+|o)nt|begin|overset|underset|overbrace|underbrace|displaystyle|substack|stackrel|limits)(?![a-zA-Z])[^$\\n]*)(\\$)",
       "captures": {
         "1": {
           "name": "punctuation.definition.math.begin.markdown"
