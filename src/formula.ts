@@ -1,8 +1,13 @@
 // The extension host computes glyph outlines locally. Documents cannot load
 // packages, HTML, URLs or TeX files through this renderer.
 import { mathjax } from 'mathjax-full/js/mathjax.js'
+import type { MmlNode } from 'mathjax-full/js/core/MmlTree/MmlNode.js'
 import { TeX } from 'mathjax-full/js/input/tex.js'
+import type ParseOptions from 'mathjax-full/js/input/tex/ParseOptions.js'
 import { SVG } from 'mathjax-full/js/output/svg.js'
+import { SVGWrapperFactory } from 'mathjax-full/js/output/svg/WrapperFactory.js'
+import { SVGmenclose } from 'mathjax-full/js/output/svg/Wrappers/menclose.js'
+import type { BBox } from 'mathjax-full/js/util/BBox.js'
 import { liteAdaptor } from 'mathjax-full/js/adaptors/liteAdaptor.js'
 import { RegisterHTMLHandler } from 'mathjax-full/js/handlers/html.js'
 import 'mathjax-full/js/input/tex/ams/AmsConfiguration.js'
@@ -15,6 +20,7 @@ import 'mathjax-full/js/input/tex/cases/CasesConfiguration.js'
 import 'mathjax-full/js/input/tex/centernot/CenternotConfiguration.js'
 import 'mathjax-full/js/input/tex/color/ColorConfiguration.js'
 import 'mathjax-full/js/input/tex/colortbl/ColortblConfiguration.js'
+import 'mathjax-full/js/input/tex/configmacros/ConfigMacrosConfiguration.js'
 import 'mathjax-full/js/input/tex/empheq/EmpheqConfiguration.js'
 import 'mathjax-full/js/input/tex/enclose/EncloseConfiguration.js'
 import 'mathjax-full/js/input/tex/extpfeil/ExtpfeilConfiguration.js'
@@ -29,8 +35,40 @@ import 'mathjax-full/js/input/tex/verb/VerbConfiguration.js'
 
 const adaptor = liteAdaptor()
 RegisterHTMLHandler(adaptor)
-const doc = mathjax.document('', {
-  InputJax: new TeX({
+
+// MathJax's \boxed forces display style, even in a sentence. Keep the
+// inline style and let the layout engine shrink just the frame and its
+// contents, so a fraction in the box can't shrink the rest of the sum.
+class InlineBox extends SVGmenclose<unknown, unknown, unknown> {
+  protected computeBBox(box: BBox, recompute = false) {
+    super.computeBBox(box, recompute)
+    if (this.node.attributes.get('notation') === 'box' && box.h + box.d > 1.6) {
+      box.rscale = Math.min(box.rscale, 1.6 / (box.h + box.d))
+    }
+  }
+}
+
+// Run after MathJax assigns inherited styles (-5), before it places
+// limits (-4). Keep normal fractions compact in multi-row equations.
+// Explicit TeX styles and the placement of unrelated sums are preserved.
+function compactFractions({ data, math }: { data: ParseOptions; math: { display: boolean } }) {
+  if (!math.display) return
+  for (const fraction of data.root.findNodes('mfrac') as MmlNode[]) {
+    if (!fraction.attributes.get('displaystyle') || fraction.getProperty('withDelims')) continue
+    for (let parent = fraction.parent; parent; parent = parent.parent) {
+      if (parent.isKind('mstyle') && parent.attributes.getExplicit('displaystyle') !== undefined)
+        break
+      if (!parent.isKind('mtable')) continue
+      if (parent.childNodes.length > 1) fraction.setInheritedAttributes({}, false, 0, false)
+      break
+    }
+  }
+}
+
+function mathDocument(compact: boolean) {
+  const wrapperFactory = new SVGWrapperFactory()
+  if (compact) wrapperFactory.setNodeClass('menclose', InlineBox)
+  const input = new TeX({
     packages: [
       'base',
       'ams',
@@ -54,12 +92,20 @@ const doc = mathjax.document('', {
       'textmacros',
       'upgreek',
       'verb',
+      ...(compact ? ['configmacros'] : []),
     ],
+    ...(compact && { macros: { boxed: ['\\mathord{\\enclose{box}[data-padding=.1em]{#1}}', 1] } }),
     maxBuffer: 8192,
     maxMacros: 500,
-  }),
-  OutputJax: new SVG({ fontCache: 'none', internalSpeechTitles: false }),
-})
+  })
+  if (!compact) input.postFilters.add(compactFractions, -4.5)
+  return mathjax.document('', {
+    InputJax: input,
+    OutputJax: new SVG({ fontCache: 'none', internalSpeechTitles: false, wrapperFactory }),
+  })
+}
+const doc = mathDocument(false)
+let inlineDoc: typeof doc | undefined
 
 interface Formula {
   box: string
@@ -69,8 +115,9 @@ interface Formula {
   paths: string
 }
 const cache = new Map<string, Formula | null>()
-export function typeset(tex: string, display: boolean) {
-  const key = (display ? 'D' : 'I') + tex
+export function typeset(tex: string, display: boolean, prose = false) {
+  const compact = prose && !display && /\\(?:box(?:ed)?|fbox)(?![a-zA-Z])/.test(tex)
+  const key = (display ? 'D' : compact ? 'P' : 'I') + tex
   if (cache.has(key)) return cache.get(key)
   if (
     !tex ||
@@ -86,7 +133,8 @@ export function typeset(tex: string, display: boolean) {
     const source = tex
       .replace(/(?<!\\)\\box(?=\s*\{)/g, '\\boxed')
       .replace(/(?<!\\)\\bm\b/g, '\\boldsymbol')
-    const node = doc.convert(source, { display, em: 16, ex: 8, containerWidth: 1024 })
+    const renderer = compact ? (inlineDoc ??= mathDocument(true)) : doc
+    const node = renderer.convert(source, { display, em: 16, ex: 8, containerWidth: 1024 })
     const svg = adaptor.firstChild(node)
     if (svg && 'attributes' in svg) {
       const box = adaptor.getAttribute(svg, 'viewBox')

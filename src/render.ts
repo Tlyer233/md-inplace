@@ -124,8 +124,15 @@ export function attachmentSize(
   return { width, height, margin: '0 ' + overlap + ' 0 ' + left }
 }
 
-function formula(tex: string, display: boolean, size: number, limit: number, color: string) {
-  const math = typeset(tex, display)
+function formula(
+  tex: string,
+  display: boolean,
+  size: number,
+  limit: number,
+  color: string,
+  prose = false,
+) {
+  const math = typeset(tex, display, prose)
   if (!math) return
   const scale = Math.min(size / 1000, limit / math.height)
   const width = Math.ceil(math.width * scale),
@@ -170,13 +177,16 @@ function rich(
   // already use smaller script glyphs for the numerator and denominator.
   const mathSize = size * (roomy ? (prose ? 1.3 : 1.22) : 1.1)
   const textBaseline = lineHeight / 2 + size * 0.36
-  for (const part of parts) {
+  for (const [index, part] of parts.entries()) {
     if (!part.text) continue
     const math =
       part.style === 'math' &&
       o.math &&
-      formula(part.text, false, mathSize, lineHeight - (roomy ? size * 0.46 : 2), c.ink)
+      formula(part.text, false, mathSize, lineHeight - (roomy ? size * 0.46 : 2), c.ink, prose)
     if (math) {
+      // Add a thin space after a tight label, e.g. "RBF):$...$". A
+      // full-width CJK colon or a typed space already separates the math.
+      if (prose && parts[index - 1]?.text.endsWith(':')) x += Math.round(size * 0.25)
       const free = lineHeight - math.height
       const y = prose ? Math.max(1, Math.min(free - 1, textBaseline - math.baseline)) : free / 2
       svg += `<g transform="translate(${x} ${y})">${math.svg}</g>`
@@ -280,17 +290,13 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
   // Native inline image attachments align to the text baseline. A full
   // line-height box would push the surrounding paragraph below its neighbors.
   const size = Math.min(o.size, Math.floor(o.height * 0.8))
-  const tallDisplay =
-    block.kind === 'math' &&
-    block.display &&
-    first === last &&
-    o.tallDisplay &&
-    displayRows.some((re) => re.test(lines[first]))
-  const h = tallDisplay
-    ? o.height * 3
-    : block.from === undefined
-      ? o.height
-      : Math.round(o.height * 0.62)
+  const standalone = block.kind === 'math' && block.display && first === last
+  const displayRow = standalone && displayRows.some((re) => re.test(lines[first]))
+  const compactRow = standalone && !displayRow && hasTallInlineMath(lines[first])
+  // A lone $...$ or \(...\) can use the full row, but still uses TeX
+  // text style. Reserve three lines only for explicit display delimiters.
+  const multiplier = displayRow && o.tallDisplay ? 3 : compactRow && o.tallInline ? 2 : 1
+  const h = block.from === undefined ? o.height * multiplier : Math.round(o.height * 0.62)
   const count = last - first + 1
   const indent =
     block.kind === 'table' && block.alignPrefix ? columns(block.alignPrefix, o.tabSize) : 0
@@ -385,12 +391,15 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
     const available = h * count
     const m = formula(
       block.tex,
-      block.display,
-      size * (block.display ? 1.5 : 1.1),
+      block.display && !compactRow,
+      // MathJax capitals occupy about 0.68em. At 1.2x they sit just
+      // below the height of adjacent CJK text.
+      size * (block.display ? 1.2 : 1.1),
       block.display
         ? available - (available >= o.height * 3 ? Math.round(size * 0.55) : 2)
         : available,
       c.ink,
+      compactRow,
     )
     if (!m) return []
     const x = block.display ? 14 : 2

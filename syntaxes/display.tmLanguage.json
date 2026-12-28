@@ -43,7 +43,7 @@
       }
     },
     {
-      "name": "markup.math.display.md-inplace",
+      "name": "markup.math.inline.md-inplace-tall",
       "match": "^ {0,3}(\\\\\\()((?:(?!\\\\\\)).)+)(\\\\\\))[ \\t]*$",
       "captures": {
         "1": {
@@ -63,7 +63,7 @@
       }
     },
     {
-      "name": "markup.math.display.md-inplace",
+      "name": "markup.math.inline.md-inplace-tall",
       "match": "^ {0,3}(\\$)((?=\\S)[^$\\n]+(?<!\\s))(\\$)[ \\t]*$",
       "captures": {
         "1": {

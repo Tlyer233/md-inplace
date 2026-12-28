@@ -17,6 +17,20 @@ const options = {
 }
 const tiles = (source, opts = options) =>
   parseDocument(source).flatMap((b) => render(b, source.split('\n'), opts))
+const formulaMetrics = (row) =>
+  [
+    ...row.svg.matchAll(
+      /<g transform="translate\([\d.]+ ([\d.]+)\)"><svg width="[\d.]+" height="([\d.]+)" viewBox="0 ([-.\d]+) [\d.]+ ([\d.]+)"/g,
+    ),
+  ].map(([, y, height, minY, vbHeight]) => {
+    const scale = Number(height) / Number(vbHeight)
+    return {
+      em: 1000 * scale,
+      baseline: Number(y) - Number(minY) * scale,
+      y: Number(y),
+      height: Number(height),
+    }
+  })
 const sample = ['| 名称 | 数值 |', '|---|---|', '| A | 1 |']
 test('prose immediately after a table keeps its original line, selection and inline formatting', () => {
   for (const text of [
@@ -67,17 +81,18 @@ test('tables stop at code and formulas even without blank lines', () => {
   )
 })
 const boxed = '\\boxed{Accuracy=\\frac{7+2+2+2}{14}=\\frac{13}{14}}'
-test('an isolated accuracy fraction or boxed expression uses the taller row at every zoom', () => {
+test('explicit display math retains a three-line area with capitals close to body size', () => {
   for (const source of [
     '$$Accuracy=\\frac{\\text{预测正确数量}}{\\text{总样本数量}}$$',
-    '\\(' + boxed + '\\)',
-    '$' + boxed + '$',
+    '$$' + boxed + '$$',
     '\\[' + boxed + '\\]',
   ]) {
     const [t] = tiles(source)
     assert.ok(t && !t.inline)
     assert.equal(t.height, 54)
-    assert.ok(t.width > 210)
+    const [m] = formulaMetrics(t)
+    assert.ok(Math.abs(m.em - 1.2 * options.size) < 1e-6)
+    assert.ok(m.height < t.height && m.y > 0)
     const css = attachmentSize(t, source, 18)
     assert.equal(css.height, '1lh')
     if (source.includes('boxed')) assert.match(t.svg, /menclose/)
@@ -220,22 +235,92 @@ test('a compact fraction and a regular expression share the same TeX size and ba
     '**系数** $\\frac12$ 与 *变量* $x_i$。',
   ]) {
     const [row] = tiles(source)
-    const metrics = [
-      ...row.svg.matchAll(
-        /<g transform="translate\([\d.]+ ([\d.]+)\)"><svg width="[\d.]+" height="([\d.]+)" viewBox="0 ([-.\d]+) [\d.]+ ([\d.]+)"/g,
-      ),
-    ]
+    const metrics = formulaMetrics(row)
     assert.equal(metrics.length, 2, source)
-    for (const [, y, height, minY, vbHeight] of metrics) {
-      const scale = Number(height) / Number(vbHeight)
-      assert.ok(Math.abs(1000 * scale - options.size * 1.3) < 1e-6)
-      assert.ok(
-        Math.abs(Number(y) - Number(minY) * scale - (row.height / 2 + options.size * 0.36)) < 1e-6,
-      )
-      assert.ok(Number(y) >= 1 && Number(y) + Number(height) <= row.height - 1)
+    for (const { em, baseline, y, height } of metrics) {
+      assert.ok(Math.abs(em - options.size * 1.3) < 1e-6)
+      assert.ok(Math.abs(baseline - (row.height / 2 + options.size * 0.36)) < 1e-6)
+      assert.ok(y >= 1 && y + height <= row.height - 1)
     }
   }
   assert.equal(tiles('系数 $\\frac12v$')[0].svg, tiles('系数 $\\frac{1}{2}v$')[0].svg)
+})
+test('adjacent single-dollar and parenthesized equations use two text-style rows each', () => {
+  const f = 'Q(x)=\\frac{A(x)}{B(x)}'
+  const lines = ['$' + f + '$', '\\(' + f + '\\)', '$$' + f + '$$', '\\[' + f + '\\]']
+  const rows = tiles(lines.join('\n'))
+  assert.deepEqual(
+    rows.map((t) => t.height),
+    [36, 36, 54, 54],
+  )
+  assert.equal(rows[0].svg, rows[1].svg)
+  assert.equal(rows[2].svg, rows[3].svg)
+  assert.ok(formulaMetrics(rows[0])[0].height < formulaMetrics(rows[2])[0].height * 0.8)
+  for (const [i, t] of rows.entries()) {
+    assert.equal(t.to, lines[i].length)
+    assert.equal(attachmentSize(t, lines[i], 18).height, '1lh')
+    assert.ok(Math.abs(formulaMetrics(t)[0].em - 1.2 * options.size) < 1e-6)
+  }
+  const compact = tiles(lines.join('\n'), { ...options, tallInline: false, tallDisplay: false })
+  assert.ok(compact.every((t) => t.height === 18 && formulaMetrics(t)[0].height <= 16))
+  for (const source of ['$' + boxed + '$', '\\(' + boxed + '\\)']) {
+    const [t] = tiles(source)
+    assert.equal(t.height, 36)
+    assert.match(t.svg, /menclose/)
+  }
+})
+test('a tall boxed factor keeps the same baseline and outer scale as a simple factor', () => {
+  const inner = '\\exp\\left(-\\frac{\\|v-u\\|^2}{2s^2}\\right)'
+  const prefix = '\\sum_{j=1}^3 a_j-\\frac12\\sum_{j=1}^3b_j'
+  const source = [
+    '  * 甲：$' + prefix + '\\boxed{v^T u}$',
+    '  * 乙:$' + prefix + '\\boxed{' + inner + '}$',
+    '  * 丙：$' + prefix + '\\box{' + inner + '}$',
+  ].join('\n')
+  for (const size of [10, 12, 20]) {
+    const rows = tiles(source, { ...options, size, height: size * 1.5 })
+    assert.equal(rows.length, 3)
+    for (const row of rows) {
+      const [m] = formulaMetrics(row)
+      assert.equal(row.height, 3 * size)
+      assert.ok(Math.abs(m.em - size * 1.3) < 1e-6)
+      assert.ok(Math.abs(m.baseline - (row.height / 2 + size * 0.36)) < 1e-6)
+      assert.ok(m.height <= size * 2.1)
+      assert.match(row.svg, /data-mml-node="menclose"/)
+    }
+    assert.match(rows[1].svg, /data-mml-node="menclose"[^>]*scale\(0\./)
+  }
+})
+test('a prose box cannot leak its dimensions into a table cell or display block', () => {
+  const expr = '$\\boxed{\\frac{x^2}{y^2}}$'
+  const table = '|a|b|\n|---|---|\n|a|' + expr + '|'
+  const before = tiles(table)[2].svg
+  const [mixed] = tiles('example ' + expr)
+  assert.match(mixed.svg, /data-padding="\.1em"/)
+  assert.doesNotMatch(before, /data-padding="\.1em"/)
+  assert.equal(tiles(table)[2].svg, before)
+  assert.doesNotMatch(tiles('$' + expr + '$')[0].svg, /data-padding="\.1em"/)
+  assert.deepEqual(tiles('$$\\boxed{\\badmacro{}}$$'), [])
+})
+test('multi-row fractions use text style and respect explicit display style and sum limits', () => {
+  const equation = (frac) =>
+    '$$\n\\left\\{\\begin{aligned}\nx &= ' +
+    frac +
+    '{A(x)}{B(x)}\\\\\ny &= ' +
+    frac +
+    '{f(z)}{g(z)}\n\\end{aligned}\\right.\n$$'
+  const metrics = (frac) => {
+    const result = tiles(equation(frac))
+    assert.equal(result.length, 6)
+    assert.ok(result.every((t, i) => t.line === i && t.height === options.height))
+    return formulaMetrics(result[0])[0]
+  }
+  const normal = metrics('\\frac')
+  assert.deepEqual(normal, metrics('\\tfrac'))
+  assert.ok(normal.height < metrics('\\dfrac').height * 0.8)
+  assert.deepEqual(metrics('\\displaystyle\\frac'), metrics('\\dfrac'))
+  const mixed = tiles('$$\n\\begin{aligned}x&=\\sum_{j=1}^3a_j\\\\y&=\\frac12\\end{aligned}\n$$')
+  assert.match(mixed[0].svg, /data-mml-node="munderover"/)
 })
 test('a longer command name, code or a plain variable does not trigger extra height', () => {
   for (const name of ['fraction', 'summary', 'product', 'integral', 'boxedValue', 'x_i']) {
