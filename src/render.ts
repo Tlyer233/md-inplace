@@ -67,7 +67,7 @@ export function columns(s: string, tabSize = 4) {
     width +=
       ch === '\t'
         ? tabSize - (width % tabSize)
-        : /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3ffff}]/u.test(
+        : /[\p{Emoji_Presentation}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3ffff}]/u.test(
               ch,
             )
           ? 2
@@ -173,8 +173,35 @@ function rich(
     x = 0
   const roomy = !title && lineHeight > size * 2
   const mathSize = size * (roomy ? tallMathScale : 1.1)
+  // One stroke per contiguous span, even across nested bold, code
+  // and math. Each explicit line break starts a separate rich fragment.
+  let strikeStart: number | undefined
+  const finishStrike = () => {
+    if (strikeStart === undefined) return
+    if (x > strikeStart) {
+      const y = lineHeight / 2 + size * 0.04
+      const overhang = size * 0.09
+      svg +=
+        '<line x1="' +
+        (strikeStart - overhang) +
+        '" x2="' +
+        (x + overhang) +
+        '" y1="' +
+        y +
+        '" y2="' +
+        y +
+        '" stroke="' +
+        c.ink +
+        '" stroke-width="' +
+        Math.max(1, size * 0.09) +
+        '" stroke-linecap="round"/>'
+    }
+    strikeStart = undefined
+  }
   for (const part of parts) {
     if (!part.text) continue
+    if (part.strike) strikeStart ??= x
+    else finishStrike()
     const math =
       part.style === 'math' &&
       o.math &&
@@ -195,7 +222,13 @@ function rich(
     const label = opener
       ? `<tspan style="font-feature-settings:'halt'">${text[0]}</tspan>` + escape(text.slice(1))
       : escape(text)
-    const color = code ? c.code : part.style === 'break' ? c.muted : title ? c.title : c.ink
+    const color = code
+      ? c.code
+      : part.strike || part.style === 'break'
+        ? c.muted
+        : title
+          ? c.title
+          : c.ink
     const weight = bold || part.style === 'bold' ? 600 : 400
     const font = code
       ? '"Sarasa Term SC",Menlo,monospace'
@@ -241,6 +274,7 @@ function rich(
       '</text>'
     x += width + (code ? 4 : 0)
   }
+  finishStrike()
   return { width: x, svg }
 }
 

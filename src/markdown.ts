@@ -20,6 +20,7 @@ export interface Piece {
   text: string
   style: 'text' | 'code' | 'bold' | 'em' | 'math' | 'break'
   source?: string
+  strike?: boolean
 }
 export interface Cell {
   parts: Piece[]
@@ -204,23 +205,49 @@ md.block.ruler.before(
   { alt: ['paragraph'] },
 )
 
+// A font used for SVG text may omit combining stroke overlays. Turn
+// them into the same runs as Markdown strikethrough, leaving other
+// combining marks and the source document untouched.
+const strokeOverlay = /[\u0335\u0336]/u
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+function addText(result: Piece[], text: string, style: Piece['style'], strike: boolean) {
+  if (!strokeOverlay.test(text)) {
+    result.push({ style, text, strike })
+    return
+  }
+  let run: Piece | undefined
+  for (const { segment } of graphemes.segment(text)) {
+    const marked = strike || strokeOverlay.test(segment)
+    const value = marked ? segment.replace(/[\u0335\u0336]/gu, '') : segment
+    if (!value) continue
+    if (run && run.strike === marked) run.text += value
+    else {
+      run = { style, text: value, strike: marked }
+      result.push(run)
+    }
+  }
+}
+
 function parts(t: Token): Piece[] {
   const result: Piece[] = []
   let strong = 0,
-    em = 0
+    em = 0,
+    strike = 0
   for (const c of t.children ?? []) {
     if (c.type === 'strong_open') strong++
     else if (c.type === 'strong_close') strong--
     else if (c.type === 'em_open') em++
     else if (c.type === 'em_close') em--
+    else if (c.type === 's_open') strike++
+    else if (c.type === 's_close') strike--
     else if (c.type === 'inline_tex')
-      result.push({ style: 'math', text: c.content, source: c.markup })
-    else if (c.type === 'code_inline') result.push({ style: 'code', text: c.content })
+      result.push({ style: 'math', text: c.content, source: c.markup, strike: strike > 0 })
+    else if (c.type === 'code_inline')
+      result.push({ style: 'code', text: c.content, strike: strike > 0 })
     else if (c.type === 'hardbreak' || c.type === 'softbreak')
       result.push({ style: 'break', text: ' ↵ ' })
-    else if (c.type === 'image') result.push({ style: 'text', text: c.content || 'image' })
-    else if (c.content)
-      result.push({ style: strong ? 'bold' : em ? 'em' : 'text', text: c.content })
+    else if (c.type === 'image') addText(result, c.content || 'image', 'text', strike > 0)
+    else if (c.content) addText(result, c.content, strong ? 'bold' : em ? 'em' : 'text', strike > 0)
   }
   return result
 }

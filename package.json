@@ -1,7 +1,7 @@
 {
   "name": "md-inplace",
   "displayName": "Markdown In Place",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "publisher": "local",
   "description": "在 VS Code 原生文本编辑器中就地显示 Markdown 表格、公式和分隔线。光标或选区进入后编辑源码。",
   "license": "MIT",
