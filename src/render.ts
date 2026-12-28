@@ -1,15 +1,10 @@
 import { typeset } from './formula'
 import { hasTallInlineMath, quotePrefix, type Block, type Cell, type Piece } from './markdown'
 import grammar from '../syntaxes/table.tmLanguage.json'
-import displayGrammar from '../syntaxes/display.tmLanguage.json'
 
 // Use the very same rule as the TextMate injection. A mismatch would make
 // one SVG span only half a row (or twice its width) when the editor zooms.
 export const tallCellScope = grammar.patterns[0].name
-export const displayScope = displayGrammar.patterns[0].name
-const displayRows = displayGrammar.patterns
-  .filter((rule) => rule.name === displayScope)
-  .map((rule) => new RegExp(rule.match))
 const tallRow = new RegExp(grammar.patterns[0].match)
 
 export interface Options {
@@ -22,7 +17,6 @@ export interface Options {
   headings: boolean
   code: boolean
   tallCells: boolean
-  tallDisplay: boolean
   tallInline: boolean
   tabSize?: number
 }
@@ -96,9 +90,9 @@ export function attachmentSize(
 ) {
   // A table row with a tall expression has its own, larger 1lh. Divide by
   // the row's logical height so every row still has the same column widths.
-  const unit = tile.inline ? lineHeight : tile.height
+  const unit = tile.height
   let width = tile.width / (expanded ? 2 * unit : unit) + 'lh'
-  let height = tile.height / unit + 'lh'
+  let height = '1lh'
   // After a file replacement Monaco can retain a previous formula's double
   // height on an ordinary row. Compare live lh to em so font zoom cancels
   // out. Above the midpoint the taller drawing takes over at the same x.
@@ -110,7 +104,20 @@ export function attachmentSize(
     width = fit(width)
     height = fit(height)
   }
-  const source = '-' + columns(line.slice(tile.from, tile.to)) + 'ch'
+  const cells = columns(line.slice(tile.from, tile.to))
+  if (tile.inline) {
+    // Attach one character inside the opening delimiter. Clicks on the
+    // image then enter the formula, while the two outer carets stay free.
+    // VS Code passes verticalAlign through per-instance renderOptions.
+    // The offset mirrors the baseline inside the row-sized SVG.
+    return {
+      width,
+      height,
+      verticalAlign: 'calc(0.36em - 0.5lh)',
+      margin: '0 -' + (cells - 1) + 'ch 0 -1ch',
+    }
+  }
+  const source = '-' + cells + 'ch'
   // Use the editor's character width for the list prefix, independently of
   // each row's line height. Cancel its advance along with the image width.
   const left = !expanded && tile.indent ? tile.indent + 'ch' : '0'
@@ -120,7 +127,7 @@ export function attachmentSize(
       : tile.indent
         ? 'calc(-' + width + ' - ' + left + ')'
         : '-' + width
-  const overlap = tile.inline ? source : 'max(' + extent + ', ' + source + ')'
+  const overlap = 'max(' + extent + ', ' + source + ')'
   return { width, height, margin: '0 ' + overlap + ' 0 ' + left }
 }
 
@@ -167,28 +174,20 @@ function rich(
   size: number,
   bold: boolean,
   title = false,
-  prose = false,
 ): Fragment {
   const c = o.dark ? palettes.dark : palettes.light
   let svg = '',
     x = 0
   const roomy = !title && lineHeight > size * 2
-  // Use the same TeX em for all expressions sharing the row. Fractions
-  // already use smaller script glyphs for the numerator and denominator.
-  const mathSize = size * (roomy ? (prose ? 1.3 : 1.22) : 1.1)
-  const textBaseline = lineHeight / 2 + size * 0.36
-  for (const [index, part] of parts.entries()) {
+  const mathSize = size * (roomy ? 1.22 : 1.1)
+  for (const part of parts) {
     if (!part.text) continue
     const math =
       part.style === 'math' &&
       o.math &&
-      formula(part.text, false, mathSize, lineHeight - (roomy ? size * 0.46 : 2), c.ink, prose)
+      formula(part.text, false, mathSize, lineHeight - (roomy ? size * 0.46 : 2), c.ink)
     if (math) {
-      // Add a thin space after a tight label, e.g. "RBF):$...$". A
-      // full-width CJK colon or a typed space already separates the math.
-      if (prose && parts[index - 1]?.text.endsWith(':')) x += Math.round(size * 0.25)
-      const free = lineHeight - math.height
-      const y = prose ? Math.max(1, Math.min(free - 1, textBaseline - math.baseline)) : free / 2
+      const y = (lineHeight - math.height) / 2
       svg += `<g transform="translate(${x} ${y})">${math.svg}</g>`
       x += math.width + (roomy ? Math.round(size * 0.28) : 1)
       continue
@@ -205,13 +204,12 @@ function rich(
       : escape(text)
     const color = code ? c.code : part.style === 'break' ? c.muted : title ? c.title : c.ink
     const weight = bold || part.style === 'bold' ? 600 : 400
-    const font =
-      code || prose
-        ? '"Sarasa Term SC",Menlo,monospace'
-        : '"PingFang SC","Microsoft YaHei",sans-serif'
+    const font = code
+      ? '"Sarasa Term SC",Menlo,monospace'
+      : '"PingFang SC","Microsoft YaHei",sans-serif'
     const fontSize = code ? Math.round(size * 0.92) : size
     const cells = columns(text) - Number(opener)
-    const width = Math.max(1, Math.ceil(cells * fontSize * (code ? 0.605 : prose ? 0.5 : 0.533)))
+    const width = Math.max(1, Math.ceil(cells * fontSize * (code ? 0.605 : 0.533)))
     if (code) {
       const chipHeight = Math.min(lineHeight - 4, size * 1.45)
       svg +=
@@ -287,16 +285,10 @@ function cellContent(
 export function render(block: Block, lines: string[], o: Options): Tile[] {
   const { first, last } = block
   const c = o.dark ? palettes.dark : palettes.light
-  // Native inline image attachments align to the text baseline. A full
-  // line-height box would push the surrounding paragraph below its neighbors.
   const size = Math.min(o.size, Math.floor(o.height * 0.8))
-  const standalone = block.kind === 'math' && block.display && first === last
-  const displayRow = standalone && displayRows.some((re) => re.test(lines[first]))
-  const compactRow = standalone && !displayRow && hasTallInlineMath(lines[first])
-  // A lone $...$ or \(...\) can use the full row, but still uses TeX
-  // text style. Reserve three lines only for explicit display delimiters.
-  const multiplier = displayRow && o.tallDisplay ? 3 : compactRow && o.tallInline ? 2 : 1
-  const h = block.from === undefined ? o.height * multiplier : Math.round(o.height * 0.62)
+  const tall =
+    block.kind === 'math' && !block.display && o.tallInline && hasTallInlineMath(lines[first])
+  const h = tall ? 2 * o.height : o.height
   const count = last - first + 1
   const indent =
     block.kind === 'table' && block.alignPrefix ? columns(block.alignPrefix, o.tabSize) : 0
@@ -382,38 +374,30 @@ export function render(block: Block, lines: string[], o: Options): Tile[] {
         draw(first + 1, width, clip(body), h, clip(paint(rh + h)))
       } else draw(first + i + 1, width, body, rh, rh === h ? paint(2 * h, h / 2) : undefined)
     })
-  } else if (block.kind === 'mathLine' && o.math) {
-    const height = o.height * (o.tallInline ? 2 : 1)
-    const row = rich(block.parts, o, height, size, false, false, true)
-    draw(first, row.width, row.svg, height)
   } else if (block.kind === 'math' && o.math) {
     if (count > 32) return []
     const available = h * count
     const m = formula(
       block.tex,
-      block.display && !compactRow,
+      block.display,
       // MathJax capitals occupy about 0.68em. At 1.2x they sit just
       // below the height of adjacent CJK text.
-      size * (block.display ? 1.2 : 1.1),
-      block.display
-        ? available - (available >= o.height * 3 ? Math.round(size * 0.55) : 2)
-        : available,
+      size * (tall ? 1.3 : 1.2),
+      available - (block.display ? Math.round(size * 0.55) : tall ? size * 0.46 : 2),
       c.ink,
-      compactRow,
+      !block.display,
     )
     if (!m) return []
-    const x = block.display ? 14 : 2
+    const x = block.display ? 14 : block.from === 0 ? 0 : 2
+    const free = available - m.height
+    const y = block.display
+      ? free / 2
+      : Math.max(1, Math.min(free - 1, h / 2 + size * 0.36 - m.baseline))
     for (let i = 0; i < count; i++)
       draw(
         first + i,
         m.width + x * 2,
-        '<g transform="translate(' +
-          x +
-          ' ' +
-          ((available - m.height) / 2 - i * h) +
-          ')">' +
-          m.svg +
-          '</g>',
+        '<g transform="translate(' + x + ' ' + (y - i * h) + ')">' + m.svg + '</g>',
       )
   } else if (block.kind === 'heading' && o.headings) {
     const bar = block.level <= 2 ? 3 : 2

@@ -12,7 +12,6 @@ const options = {
   code: true,
   rules: true,
   tallCells: true,
-  tallDisplay: true,
   tallInline: true,
 }
 const tiles = (source, opts = options) =>
@@ -83,23 +82,23 @@ test('tables stop at code and formulas even without blank lines', () => {
 const boxed = '\\boxed{Accuracy=\\frac{7+2+2+2}{14}=\\frac{13}{14}}'
 test('explicit display math retains a three-line area with capitals close to body size', () => {
   for (const source of [
-    '$$Accuracy=\\frac{\\text{预测正确数量}}{\\text{总样本数量}}$$',
-    '$$' + boxed + '$$',
-    '\\[' + boxed + '\\]',
+    '$$\nAccuracy=\\frac{\\text{预测正确数量}}{\\text{总样本数量}}\n$$',
+    '$$\n' + boxed + '\n$$',
+    '\\[\n' + boxed + '\n\\]',
   ]) {
-    const [t] = tiles(source)
+    const rendered = tiles(source)
+    const [t] = rendered
     assert.ok(t && !t.inline)
-    assert.equal(t.height, 54)
+    assert.equal(rendered.length, 3)
+    assert.equal(t.height, 18)
     const [m] = formulaMetrics(t)
     assert.ok(Math.abs(m.em - 1.2 * options.size) < 1e-6)
-    assert.ok(m.height < t.height && m.y > 0)
+    assert.ok(m.height < t.height * 3 && m.y > 0)
     const css = attachmentSize(t, source, 18)
     assert.equal(css.height, '1lh')
     if (source.includes('boxed')) assert.match(t.svg, /menclose/)
     else assert.match(t.svg.replace(/<[^>]+>/g, ''), /预测正确数量/)
-    const [small] = tiles(source, { ...options, tallDisplay: false })
-    assert.ok(small && small.height === 18 && small.width < t.width)
-    assert.equal(t.to, source.length)
+    assert.ok(rendered.every((row, i) => row.to === source.split('\n')[i].length))
   }
 })
 test('mixed text with a tall expression shares a baseline, ordinary math stays per formula', () => {
@@ -107,10 +106,11 @@ test('mixed text with a tall expression shares a baseline, ordinary math stays p
     '结果为 \\(' + boxed + '\\)。',
     '分数 $$\\frac{1}{2}$$ 结束',
     '例 $\\boxed{x}$ 和 $y$',
-    '例 \\[x+y\\]。',
+    '例 \\[\\frac12+x\\]。',
   ]) {
     const [t] = tiles(source)
-    assert.ok(t && t.height === 36 && !t.inline)
+    assert.ok(t && t.height === 36 && t.inline)
+    assert.ok(t.from > 0 && t.to < source.length)
     assert.match(t.svg, /data-mml-node="math"/)
   }
   assert.deepEqual(
@@ -221,7 +221,7 @@ test('digits, subscripts and superscripts terminate TeX control words inside pro
       ['\\(', '\\)'],
     ]) {
       const source = '结果 ' + left + tex + right + '。'
-      assert.equal(parseDocument(source)[0].kind, 'mathLine', source)
+      assert.equal(parseDocument(source)[0].kind, 'math', source)
       const [tile] = tiles(source)
       assert.equal(tile.height, options.height * 2)
       assert.match(tile.svg, /data-mml-node="math"/)
@@ -234,8 +234,10 @@ test('a compact fraction and a regular expression share the same TeX size and ba
     '计算 $a+b$，再计算 $\\frac12v^2+\\sum_{j=1}^3j$。',
     '**系数** $\\frac12$ 与 *变量* $x_i$。',
   ]) {
-    const [row] = tiles(source)
-    const metrics = formulaMetrics(row)
+    const rows = tiles(source)
+    assert.equal(rows.length, 2)
+    const [row] = rows
+    const metrics = rows.flatMap(formulaMetrics)
     assert.equal(metrics.length, 2, source)
     for (const { em, baseline, y, height } of metrics) {
       assert.ok(Math.abs(em - options.size * 1.3) < 1e-6)
@@ -245,23 +247,23 @@ test('a compact fraction and a regular expression share the same TeX size and ba
   }
   assert.equal(tiles('系数 $\\frac12v$')[0].svg, tiles('系数 $\\frac{1}{2}v$')[0].svg)
 })
-test('adjacent single-dollar and parenthesized equations use two text-style rows each', () => {
+test('adjacent standalone fractions share the same height with every delimiter', () => {
   const f = 'Q(x)=\\frac{A(x)}{B(x)}'
   const lines = ['$' + f + '$', '\\(' + f + '\\)', '$$' + f + '$$', '\\[' + f + '\\]']
   const rows = tiles(lines.join('\n'))
   assert.deepEqual(
     rows.map((t) => t.height),
-    [36, 36, 54, 54],
+    [36, 36, 36, 36],
   )
   assert.equal(rows[0].svg, rows[1].svg)
   assert.equal(rows[2].svg, rows[3].svg)
-  assert.ok(formulaMetrics(rows[0])[0].height < formulaMetrics(rows[2])[0].height * 0.8)
+  assert.equal(rows[0].svg, rows[2].svg)
   for (const [i, t] of rows.entries()) {
     assert.equal(t.to, lines[i].length)
     assert.equal(attachmentSize(t, lines[i], 18).height, '1lh')
-    assert.ok(Math.abs(formulaMetrics(t)[0].em - 1.2 * options.size) < 1e-6)
+    assert.ok(Math.abs(formulaMetrics(t)[0].em - 1.3 * options.size) < 1e-6)
   }
-  const compact = tiles(lines.join('\n'), { ...options, tallInline: false, tallDisplay: false })
+  const compact = tiles(lines.join('\n'), { ...options, tallInline: false })
   assert.ok(compact.every((t) => t.height === 18 && formulaMetrics(t)[0].height <= 16))
   for (const source of ['$' + boxed + '$', '\\(' + boxed + '\\)']) {
     const [t] = tiles(source)
@@ -299,10 +301,10 @@ test('a prose box cannot leak its dimensions into a table cell or display block'
   assert.match(mixed.svg, /data-padding="\.1em"/)
   assert.doesNotMatch(before, /data-padding="\.1em"/)
   assert.equal(tiles(table)[2].svg, before)
-  assert.doesNotMatch(tiles('$' + expr + '$')[0].svg, /data-padding="\.1em"/)
+  assert.doesNotMatch(tiles('$$\n' + expr.slice(1, -1) + '\n$$')[0].svg, /data-padding="\.1em"/)
   assert.deepEqual(tiles('$$\\boxed{\\badmacro{}}$$'), [])
 })
-test('multi-row fractions use text style and respect explicit display style and sum limits', () => {
+test('multi-row fractions use text style even with explicit display style, preserving sum limits', () => {
   const equation = (frac) =>
     '$$\n\\left\\{\\begin{aligned}\nx &= ' +
     frac +
@@ -317,10 +319,126 @@ test('multi-row fractions use text style and respect explicit display style and 
   }
   const normal = metrics('\\frac')
   assert.deepEqual(normal, metrics('\\tfrac'))
-  assert.ok(normal.height < metrics('\\dfrac').height * 0.8)
+  assert.deepEqual(normal, metrics('\\dfrac'))
   assert.deepEqual(metrics('\\displaystyle\\frac'), metrics('\\dfrac'))
   const mixed = tiles('$$\n\\begin{aligned}x&=\\sum_{j=1}^3a_j\\\\y&=\\frac12\\end{aligned}\n$$')
   assert.match(mixed[0].svg, /data-mml-node="munderover"/)
+})
+test('each inline formula owns only its delimiters and TeX, even with bold prose and lists', () => {
+  const fragments = [
+    '$y$',
+    '$$\\frac{1}{2}$$',
+    '\\(\\boxed{w}\\)',
+    '\\[\\sum_i v_i\\]',
+    '$\\dfrac{m}{n}$',
+  ]
+  const line = '* 📎 **text** ' + fragments.join(' 与 ') + ' end'
+  const blocks = parseDocument(line)
+  assert.equal(blocks.length, fragments.length)
+  assert.ok(blocks.every((t) => t.kind === 'math' && !t.display))
+  const rendered = tiles(line)
+  assert.deepEqual(
+    rendered.map((t) => line.slice(t.from, t.to)),
+    fragments,
+  )
+  assert.ok(rendered.every((t) => t.height === 36 && t.inline && !t.svg.includes('text**')))
+  const selection = (from, to = from) => ({
+    start: { line: 0, character: from },
+    end: { line: 0, character: to },
+  })
+  const picked = (...ranges) => blocks.map((t) => active(t, ranges))
+  const [a, b, c, d, e] = blocks
+  const none = blocks.map(() => false)
+  assert.deepEqual(picked(selection(b.from)), none)
+  assert.deepEqual(picked(selection(b.to)), none)
+  assert.deepEqual(picked(selection(a.to, b.from)), none)
+  assert.deepEqual(picked(selection(b.from + 1)), [false, true, false, false, false])
+  assert.deepEqual(picked(selection(a.to, c.to - 1)), [false, true, true, false, false])
+  assert.deepEqual(picked(selection(d.from, d.to), selection(e.to - 1)), [
+    false,
+    false,
+    false,
+    true,
+    true,
+  ])
+})
+test('multiplication needs no extra row or border regardless of delimiter', () => {
+  const expr =
+    'P(X|甲)=' + Array.from({ length: 8 }, (_, i) => 'P(x_' + (i + 1) + '|甲)').join('\\times ')
+  const lines = ['$' + expr + '$', '$$' + expr + '$$', '\\(' + expr + '\\)', '\\[' + expr + '\\]']
+  const rows = tiles(lines.join('\n'))
+  assert.equal(rows.length, 4)
+  assert.equal(new Set(rows.map((t) => t.svg)).size, 1)
+  for (const t of rows) {
+    assert.equal(t.height, options.height)
+    assert.equal(t.from, 0)
+    assert.ok(t.inline)
+    assert.equal(t.svg.match(/data-c="D7"/g).length, 7)
+    assert.doesNotMatch(t.svg, /menclose/)
+    const [m] = formulaMetrics(t)
+    assert.ok(m.y >= 1 && m.height + m.y <= t.height - 1)
+  }
+})
+test('only a pair of separate delimiter lines creates a display block', () => {
+  for (const [a, b] of [
+    ['$$', '$$'],
+    ['\\[', '\\]'],
+  ]) {
+    const line = a + ' x^2 + y^2 ' + b
+    const [inline] = parseDocument(line)
+    assert.ok(!inline.display && inline.from === 0 && inline.to === line.length)
+    const source = ['  ' + a + '   ', 'x^2 + y^2', '  ' + b, '下一行'].join('\r\n')
+    const [block] = parseDocument(source)
+    assert.ok(block.display)
+    assert.deepEqual([block.first, block.last], [0, 2])
+    for (const n of [0, 1, 2]) {
+      const point = { line: n, character: 0 }
+      assert.ok(active(block, [{ start: point, end: point }]))
+    }
+    assert.equal(tiles(source).length, 3)
+    assert.deepEqual(parseDocument(a + '\nplain\nx ' + b), [])
+    assert.deepEqual(parseDocument(a + ' x\nmore\n' + b), [])
+  }
+})
+test('single line formulas do not hide their neighbours when one expression is invalid', () => {
+  const line = '结果 $a$ 与 $\\badmacro{u}$ 和 $$\\frac12$$。'
+  assert.deepEqual(
+    tiles(line).map((t) => line.slice(t.from, t.to)),
+    ['$a$', '$$\\frac12$$'],
+  )
+  assert.deepEqual(tiles(line, { ...options, math: false }), [])
+  assert.equal(tiles('前 \x60$$x$$\x60 后').length, 0)
+  assert.equal(tiles('\\$5 and \\$6').length, 0)
+})
+test('compact fractions cover aligned rows, cases and the result outside the brace', () => {
+  for (const env of ['aligned', 'cases', 'gathered', 'array']) {
+    const sample = (cmd, space = '') =>
+      '$$\n\\left\\{\\begin{' +
+      env +
+      '}' +
+      (env === 'array' ? '{l}' : '') +
+      '\nx=' +
+      cmd +
+      '{A(u)}{B(u)}\\\\' +
+      space +
+      '\ny=' +
+      cmd +
+      '{A(v)}{B(v)}\n\\end{' +
+      env +
+      '}\\right.\\Rightarrow ' +
+      cmd +
+      '{A(w)}{B(w)}\n$$'
+    const metrics = (cmd, space = '') => formulaMetrics(tiles(sample(cmd, space))[0])[0]
+    const t = metrics('\\tfrac')
+    assert.deepEqual(metrics('\\dfrac'), t)
+    assert.deepEqual(metrics('\\displaystyle\\frac', '[6pt]'), t)
+    assert.ok(t.height < options.height * 3)
+    assert.ok(t.height > options.height * 2)
+    assert.ok(metrics('\\frac', '[-0.4em]').height <= t.height)
+  }
+  const simple = (cmd) => '$$\n' + cmd + '{A(x)}{B(x)}\n$$'
+  const height = (cmd) => formulaMetrics(tiles(simple(cmd))[0])[0].height
+  assert.ok(height('\\dfrac') > height('\\tfrac'))
 })
 test('a longer command name, code or a plain variable does not trigger extra height', () => {
   for (const name of ['fraction', 'summary', 'product', 'integral', 'boxedValue', 'x_i']) {

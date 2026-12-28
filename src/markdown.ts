@@ -9,14 +9,6 @@ const inlineRows = displayGrammar.patterns
 export function hasTallInlineMath(line: string) {
   return inlineRows.some((test) => test.test(line))
 }
-const proseTokens = new Set([
-  'text',
-  'inline_tex',
-  'strong_open',
-  'strong_close',
-  'em_open',
-  'em_close',
-])
 type Token = ReturnType<typeof md.parse>[number]
 export interface Span {
   first: number
@@ -37,7 +29,6 @@ export type Block = Span &
   (
     | { kind: 'table'; rows: Cell[][]; alignPrefix: string }
     | { kind: 'math'; tex: string; display: boolean }
-    | { kind: 'mathLine'; parts: Piece[] }
     | { kind: 'heading'; level: number; parts: Piece[] }
     | { kind: 'rule' }
     | { kind: 'code'; language?: string; opening?: number; closing?: number }
@@ -49,14 +40,18 @@ export interface Selection {
 }
 
 // All coordinates use VS Code's zero-based UTF-16 document positions.
-export function active(block: Span, selections: readonly Selection[]) {
+export function active(block: Block, selections: readonly Selection[]) {
   return selections.some(({ start, end }) => {
     if (start.line > block.last || end.line < block.first) return false
     if (start.line < block.first && end.line === block.first && end.character === 0) return false
     if (block.from === undefined || block.to === undefined) return true
+    // A caret outside either delimiter, or a selection merely touching
+    // the formula, belongs to the surrounding text.
+    const math = block.kind === 'math'
     return (
-      (start.line < block.first || start.character <= block.to) &&
-      (end.line > block.last || end.character >= block.from)
+      (start.line < block.first ||
+        (math ? start.character < block.to : start.character <= block.to)) &&
+      (end.line > block.last || (math ? end.character > block.from : end.character >= block.from))
     )
   })
 }
@@ -189,16 +184,13 @@ md.block.ruler.before(
   (s, start, end, silent) => {
     if (s.blkIndent || s.sCount[start] >= 4) return false
     const left = s.bMarks[start] + s.tShift[start]
-    const open = s.src.slice(left, left + 2)
+    const open = s.src.slice(left, s.eMarks[start]).trimEnd()
     if (open !== '$$' && open !== '\\[') return false
     const close = open === '$$' ? '$$' : '\\]'
-    const limit = Math.min(s.eMarks[end - 1], left + 4100)
-    for (let i = left + 2; i + 2 <= limit; i++) {
-      if (!s.src.startsWith(close, i) || escaped(s.src, i)) continue
-      let last = start
-      while (last < end && s.eMarks[last] < i + 2) last++
-      const tex = s.src.slice(left + 2, i).trim()
-      if (!tex || last === end || s.src.slice(i + 2, s.eMarks[last]).trim()) return false
+    for (let last = start + 1; last < end && s.bMarks[last] - left <= 4100; last++) {
+      if (s.src.slice(s.bMarks[last], s.eMarks[last]).trim() !== close) continue
+      const tex = s.src.slice(s.eMarks[start], s.bMarks[last]).trim()
+      if (!tex) return false
       if (silent) return true
       const t = s.push('display_tex', '', 0)
       t.content = tex
@@ -350,30 +342,6 @@ export function parseDocument(source: string): Block[] {
           continue
         const inline = md.parseInline(line, {})[0]
         const children = inline.children ?? []
-        // Draw one shared baseline for tall formulas and accompanying text.
-        // Keep links and inline code independently editable.
-        if (
-          children.every((c) => proseTokens.has(c.type)) &&
-          children.some((c) => c.type === 'inline_tex' && c.markup !== line.trim()) &&
-          hasTallInlineMath(line)
-        ) {
-          if (children.some((c) => c.type === 'strong_open' || c.type === 'em_open')) {
-            blocks.push({ kind: 'mathLine', first: row, last: row, parts: parts(inline) })
-            continue
-          }
-          const pieces: Piece[] = []
-          let pos = 0
-          for (const c of children) {
-            if (c.type !== 'inline_tex') continue
-            const { from, to } = c.meta as { from: number; to: number }
-            if (from > pos) pieces.push({ style: 'text', text: line.slice(pos, from) })
-            pieces.push({ style: 'math', text: c.content, source: c.markup })
-            pos = to
-          }
-          if (pos < line.length) pieces.push({ style: 'text', text: line.slice(pos) })
-          blocks.push({ kind: 'mathLine', first: row, last: row, parts: pieces })
-          continue
-        }
         for (const c of children) {
           if ((c.type !== 'inline_tex' && c.type !== 'code_inline') || !c.meta) continue
           const { from, to } = c.meta as { from: number; to: number }
@@ -388,14 +356,14 @@ export function parseDocument(source: string): Block[] {
                 ticks: c.markup.length,
               })
           } else if (line.slice(from, to) === c.markup) {
-            const display = line.trim() === c.markup
             blocks.push({
               kind: 'math',
               first: row,
               last: row,
               tex: c.content,
-              display,
-              ...(display ? {} : { from, to }),
+              display: false,
+              from,
+              to,
             })
           }
         }

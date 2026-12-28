@@ -162,8 +162,9 @@ test('font-only zoom resizes every layer, including inline and multi-row math', 
     assert.match(css.height, /^[.\d]+lh$/)
     assert.doesNotMatch(css.margin, /px/)
     if (t.inline) {
-      assert.ok(parseFloat(css.height) < 1)
-      assert.equal(css.margin, '0 -5ch 0 0')
+      assert.equal(css.height, '1lh')
+      assert.equal(css.margin, '0 -4ch 0 -1ch')
+      assert.equal(css.verticalAlign, 'calc(0.36em - 0.5lh)')
     } else {
       assert.equal(css.height, '1lh')
       assert.ok(css.margin.includes('-' + css.width))

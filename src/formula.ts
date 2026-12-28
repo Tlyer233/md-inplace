@@ -8,6 +8,7 @@ import { SVG } from 'mathjax-full/js/output/svg.js'
 import { SVGWrapperFactory } from 'mathjax-full/js/output/svg/WrapperFactory.js'
 import { SVGmenclose } from 'mathjax-full/js/output/svg/Wrappers/menclose.js'
 import type { BBox } from 'mathjax-full/js/util/BBox.js'
+import { length2em } from 'mathjax-full/js/util/lengths.js'
 import { liteAdaptor } from 'mathjax-full/js/adaptors/liteAdaptor.js'
 import { RegisterHTMLHandler } from 'mathjax-full/js/handlers/html.js'
 import 'mathjax-full/js/input/tex/ams/AmsConfiguration.js'
@@ -48,20 +49,23 @@ class InlineBox extends SVGmenclose<unknown, unknown, unknown> {
   }
 }
 
-// Run after MathJax assigns inherited styles (-5), before it places
-// limits (-4). Keep normal fractions compact in multi-row equations.
-// Explicit TeX styles and the placement of unrelated sums are preserved.
-function compactFractions({ data, math }: { data: ParseOptions; math: { display: boolean } }) {
-  if (!math.display) return
+// Run after inherited styles (-5) but before limit placement (-4) and
+// delimiter sizing. A multi-row layout, not a newline in the source,
+// triggers compact fractions, including \dfrac and any result beside a brace.
+function compactEquations({ data }: { data: ParseOptions }) {
+  const arrays = (data.root.findNodes('mtable') as MmlNode[]).filter((t) => t.childNodes.length > 1)
+  if (!arrays.length) return
+  for (const table of arrays) {
+    // Preserve tighter manual breaks. MathJax can store one gap per row.
+    const spacing = String(table.attributes.get('rowspacing')).split(/\s+/)
+    table.attributes.set(
+      'rowspacing',
+      spacing.map((s) => (length2em(s) > 0.16 ? '0.16em' : s)).join(' '),
+    )
+  }
   for (const fraction of data.root.findNodes('mfrac') as MmlNode[]) {
     if (!fraction.attributes.get('displaystyle') || fraction.getProperty('withDelims')) continue
-    for (let parent = fraction.parent; parent; parent = parent.parent) {
-      if (parent.isKind('mstyle') && parent.attributes.getExplicit('displaystyle') !== undefined)
-        break
-      if (!parent.isKind('mtable')) continue
-      if (parent.childNodes.length > 1) fraction.setInheritedAttributes({}, false, 0, false)
-      break
-    }
+    fraction.setInheritedAttributes({}, false, 0, false)
   }
 }
 
@@ -98,7 +102,7 @@ function mathDocument(compact: boolean) {
     maxBuffer: 8192,
     maxMacros: 500,
   })
-  if (!compact) input.postFilters.add(compactFractions, -4.5)
+  input.postFilters.add(compactEquations, -4.5)
   return mathjax.document('', {
     InputJax: input,
     OutputJax: new SVG({ fontCache: 'none', internalSpeechTitles: false, wrapperFactory }),

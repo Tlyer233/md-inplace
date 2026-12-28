@@ -1,6 +1,6 @@
 import * as v from 'vscode'
 import { parseDocument, active, inlineScope, type Block } from './markdown'
-import { render, attachmentSize, tallCellScope, displayScope, type Options } from './render'
+import { render, attachmentSize, tallCellScope, type Options } from './render'
 
 const { window: win, workspace: ws } = v
 interface Model {
@@ -52,7 +52,6 @@ function options(ed: v.TextEditor): Options {
     headings: cfg.get('headings', true),
     code: cfg.get('code', true),
     tallCells: hasHeight(tallCellScope, 2),
-    tallDisplay: hasHeight(displayScope, 3),
     tallInline: hasHeight(inlineScope, 2),
   }
 }
@@ -109,7 +108,11 @@ function layerFor(block: Block, lines: string[], o: Options, key: string): Layer
   const tiles = render(block, lines, o)
   for (const t of tiles) {
     const range = new v.Range(t.line, t.from, t.line, t.to)
-    if (!range.isEmpty) ranges.push(range)
+    const anchor = new v.Position(t.line, t.from + (t.inline ? 1 : 0))
+    // Keep the image at a range boundary so it does not inherit the
+    // opacity of the hidden source tokens around its insertion point.
+    if (t.inline) ranges.push(new v.Range(range.start, anchor), new v.Range(anchor, range.end))
+    else if (!range.isEmpty) ranges.push(range)
     const image = (svg: string, expanded = false) => ({
       contentIconPath: v.Uri.parse(
         'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64'),
@@ -117,7 +120,7 @@ function layerFor(block: Block, lines: string[], o: Options, key: string): Layer
       ...attachmentSize(t, lines[t.line], o.height, o.size, expanded),
     })
     images.push({
-      range: new v.Range(range.start, range.start),
+      range: new v.Range(anchor, anchor),
       renderOptions: {
         before: image(t.svg),
         after: t.alternate ? image(t.alternate, true) : undefined,
